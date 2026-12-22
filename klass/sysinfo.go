@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"runtime"
@@ -212,8 +213,7 @@ func getVolume() (level int, muted bool, err error) {
 	return
 }
 
-// setVolume меняет громкость шагами VolumeStepUp/Down: у этих методов нет аргумента float,
-// который syscall в 64-битной программе не умеет передать.
+// setVolume: level -1 меняет только признак «без звука».
 func setVolume(level int, muted bool) error {
 	return withVolume(func(v unsafe.Pointer) error {
 		m := uintptr(0)
@@ -223,19 +223,8 @@ func setVolume(level int, muted bool) error {
 		if err := com(v, 14, m, uintptr(unsafe.Pointer(&eventGUID))); err != nil && err != syscall.Errno(1) {
 			return err
 		}
-		for i := 0; i < 200 && level >= 0; i++ {
-			var f float32
-			if err := com(v, 9, uintptr(unsafe.Pointer(&f))); err != nil {
-				return err
-			}
-			now := int(f*100 + 0.5)
-			if d := now - level; d >= -1 && d <= 1 {
-				return nil
-			} else if d < 0 {
-				com(v, 17, uintptr(unsafe.Pointer(&eventGUID)))
-			} else {
-				com(v, 18, uintptr(unsafe.Pointer(&eventGUID)))
-			}
+		if level >= 0 { // float32 передаётся битами: Go кладёт их и на стек, и в регистр XMM
+			return com(v, 7, uintptr(math.Float32bits(float32(level)/100)), uintptr(unsafe.Pointer(&eventGUID)))
 		}
 		return nil
 	})

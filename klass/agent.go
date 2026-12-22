@@ -1092,3 +1092,9 @@ func foreground() string {
 	}
 	return strings.TrimSuffix(filepath.Base(windows.UTF16ToString(b)), ".exe")
 }
+
+const ptrSize = unsafe.Sizeof(uintptr(0))
+
+func inputSizes() (mouse, key uintptr) {
+	return unsafe.Sizeof(mouseInput{}), unsafe.Sizeof(keyInput{})
+}

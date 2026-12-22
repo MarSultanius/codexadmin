@@ -308,10 +308,12 @@ func (c *Client) syncNet() {
 	n := &c.net
 	n.fwMu.Lock()
 	defer n.fwMu.Unlock()
+	msg := ""
+	defer func() { n.setErr(msg) }()
 	fail := func(err error) {
 		if err != nil {
 			log.Println("брандмауэр:", err)
-			n.setErr("Брандмауэр Windows не принял правило: браузер может обойти фильтр.")
+			msg = "Брандмауэр Windows не принял правило: браузер может обойти фильтр."
 		}
 	}
 	if !want {
@@ -322,14 +324,12 @@ func (c *Client) syncNet() {
 			}
 			n.fw, n.fwOff = nil, false
 		}
-		n.setErr("")
 		return
 	}
 	if !fwEnabled() {
-		n.setErr("Брандмауэр Windows выключен: браузер может обойти фильтр.")
+		msg = "Брандмауэр Windows выключен: браузер может обойти фильтр."
 		return
 	}
-	n.setErr("")
 	if n.fwOff && !off { // отменить можно только всё сразу
 		fail(fwClear())
 		n.fw, n.fwOff = nil, false

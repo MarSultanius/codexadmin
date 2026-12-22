@@ -267,12 +267,9 @@ func TestTrust(t *testing.T) { // T13
 	if err := r.c.revoke(1); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(2500 * time.Millisecond)
+	eventually(t, "отказ в журнале", func() bool { return strings.Contains(string(r.c.log.csv()), "устройство отозвано") })
 	if r.online(1) {
 		t.Fatal("отозванное устройство на связи")
-	}
-	if !strings.Contains(string(r.c.log.csv()), "устройство отозвано") {
-		t.Fatal("отказа нет в журнале")
 	}
 }
 

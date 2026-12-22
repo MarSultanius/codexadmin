@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	_ "embed"
@@ -142,6 +143,11 @@ func (c *Coord) view() map[string]any {
 	c.uiSeen = time.Now()
 	seats := []SeatView{}
 	g := c.st.Cfg.group(c.st.Cfg.Active)
+	var demo *Demo
+	if c.demo != nil {
+		d := *c.demo
+		demo = &d
+	}
 	for _, n := range allSeats() {
 		v := SeatView{Seat: n, Status: "Не подключено", Extra: c.st.Extra[n], Absent: slices.Contains(c.st.Cfg.Absent, n)}
 		if g != nil {
@@ -173,7 +179,7 @@ func (c *Coord) view() map[string]any {
 	if rules == nil {
 		rules = []TRule{}
 	}
-	return map[string]any{"now": nowMs(), "user": c.user, "lesson": c.st.Lesson, "rules": rules, "seats": seats, "control": c.ctlSeat, "apps": catalog, "jobs": append([]Job{}, c.jobs...), "demo": c.demo, "undo": c.undo != nil, "cfg": c.st.Cfg}
+	return map[string]any{"now": nowMs(), "user": c.user, "lesson": c.st.Lesson, "rules": rules, "seats": seats, "control": c.ctlSeat, "apps": catalog, "jobs": append([]Job{}, c.jobs...), "demo": demo, "undo": c.undo != nil, "cfg": c.st.Cfg}
 }
 
 func (a *api) handler() http.Handler {
@@ -197,7 +203,12 @@ func (a *api) handler() http.Handler {
 				http.Error(w, `{"error":"нужны права администратора"}`, http.StatusForbidden)
 				return
 			}
-			out, err := f(json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)))
+			// Тело читаем целиком: иначе соединение может оборваться раньше ответа.
+			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+			var out any
+			if err == nil {
+				out, err = f(json.NewDecoder(bytes.NewReader(b)))
+			}
 			w.Header().Set("Content-Type", "application/json")
 			if err != nil {
 				w.WriteHeader(http.StatusBadRequest)
