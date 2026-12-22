@@ -7,15 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"klass/slices"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
-	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -28,15 +29,30 @@ type api struct {
 	token string
 	host  string
 	quit  func()
+	mu    sync.Mutex
+	user  *User // кто вошёл; nil — окно закрыто паролем
 }
+
+func (a *api) me() *User { a.mu.Lock(); defer a.mu.Unlock(); return a.user }
+
+func (a *api) login(u *User) {
+	a.mu.Lock()
+	a.user = u
+	a.mu.Unlock()
+	if u != nil {
+		a.c.mu.Lock()
+		a.c.user = u.Name
+		a.c.mu.Unlock()
+		a.c.log.add(Event{Author: u.Name, Type: "Вход", Result: stApplied})
+	}
+}
+
+var adminOnly = []string{"bind", "revoke", "users", "userset", "userdel", "import"}
+var beforeLogin = []string{"session", "login", "setup", "quit"}
 
 func runConsole(dir, listen string, open bool) error {
 	urlFile := filepath.Join(dir, "console.dat")
-	name := "преподаватель"
-	if u, e := user.Current(); e == nil {
-		name = u.Username
-	}
-	c, err := newCoord(dir, name)
+	c, err := newCoord(dir, "")
 	if err != nil {
 		return err
 	}
@@ -54,7 +70,8 @@ func runConsole(dir, listen string, open bool) error {
 		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &api{c, randHex(24), hl.Addr().String(), cancel}
+	go c.answerFind(listen)
+	a := &api{c: c, token: randHex(24), host: hl.Addr().String(), quit: cancel}
 	url := "http://" + a.host + "/#" + a.token
 	if err = saveSecret(urlFile, url, false); err != nil {
 		return err
@@ -70,6 +87,7 @@ func runConsole(dir, listen string, open bool) error {
 		fmt.Println(url)
 	}
 	c.log.clean(time.Now())
+	away := 0
 	t := time.NewTicker(time.Second)
 	for i := 1; ; i++ {
 		select {
@@ -77,6 +95,13 @@ func runConsole(dir, listen string, open bool) error {
 			time.Sleep(200 * time.Millisecond)
 			return srv.Close()
 		case <-t.C:
+			if away++; !locked() {
+				away = 0
+			}
+			if away > 3 && a.me() != nil { // отошёл и заблокировал Windows: нужен новый вход
+				a.login(nil)
+				c.stopDemo()
+			}
 			c.tick(locked())
 			if i%3600 == 0 {
 				c.log.clean(time.Now())
@@ -104,6 +129,11 @@ type SeatView struct {
 	Synced bool   `json:"synced"` // место подтвердило последнюю версию правил
 	Status string `json:"status"`
 	State  *State `json:"state"`
+	RTT    int    `json:"rtt"`
+	NeedAt int64  `json:"needAt"`
+	Extra  int    `json:"extra"`
+	Name   string `json:"name"`
+	Absent bool   `json:"absent"`
 }
 
 func (c *Coord) view() map[string]any {
@@ -111,14 +141,18 @@ func (c *Coord) view() map[string]any {
 	defer c.mu.Unlock()
 	c.uiSeen = time.Now()
 	seats := []SeatView{}
+	g := c.st.Cfg.group(c.st.Cfg.Active)
 	for _, n := range allSeats() {
-		v := SeatView{Seat: n, Status: "Не подключено"}
+		v := SeatView{Seat: n, Status: "Не подключено", Extra: c.st.Extra[n], Absent: slices.Contains(c.st.Cfg.Absent, n)}
+		if g != nil {
+			v.Name = g.Students[n]
+		}
 		if s := c.st.Seats[n]; s != nil {
 			v.Bound, v.Alias, v.Status = true, s.Alias, "Нет связи"
 		}
 		if k := c.conns[n]; k != nil && k.state.Client != "" && time.Since(k.seen) < 6*time.Second {
 			s := k.state
-			v.Online, v.State, v.Synced = true, &s, s.Ver == c.st.Ver
+			v.Online, v.State, v.Synced, v.RTT, v.NeedAt = true, &s, s.Ver == c.st.Ver, k.rtt, k.needAt
 			switch {
 			case s.Client != version:
 				v.Status = "Ошибка"
@@ -139,18 +173,30 @@ func (c *Coord) view() map[string]any {
 	if rules == nil {
 		rules = []TRule{}
 	}
-	return map[string]any{"now": nowMs(), "user": c.user, "lesson": c.st.Lesson, "rules": rules, "seats": seats, "control": c.ctlSeat, "apps": catalog}
+	return map[string]any{"now": nowMs(), "user": c.user, "lesson": c.st.Lesson, "rules": rules, "seats": seats, "control": c.ctlSeat, "apps": catalog, "jobs": append([]Job{}, c.jobs...), "demo": c.demo, "undo": c.undo != nil, "cfg": c.st.Cfg}
 }
 
 func (a *api) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" || r.Method != http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		w.Write(page)
 	})
 	post := func(name string, f func(b *json.Decoder) (any, error)) {
-		mux.HandleFunc("POST /api/"+name, func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc("/api/"+name, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				http.Error(w, "POST", http.StatusMethodNotAllowed)
+				return
+			}
+			if u := a.me(); slices.Contains(adminOnly, name) && (u == nil || !u.Admin) {
+				http.Error(w, `{"error":"нужны права администратора"}`, http.StatusForbidden)
+				return
+			}
 			out, err := f(json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)))
 			w.Header().Set("Content-Type", "application/json")
 			if err != nil {
@@ -163,20 +209,210 @@ func (a *api) handler() http.Handler {
 	c := a.c
 	ok := func(err error) (any, error) { return struct{}{}, err }
 	post("state", func(*json.Decoder) (any, error) { return c.view(), nil })
+	post("session", func(*json.Decoder) (any, error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		out := map[string]any{"setup": len(c.st.Users) == 0, "version": version}
+		if u := a.me(); u != nil {
+			out["user"], out["admin"] = u.Name, u.Admin
+		}
+		return out, nil
+	})
+	type cred struct {
+		Name  string `json:"name"`
+		Pass  string `json:"pass"`
+		Admin bool   `json:"admin"`
+	}
+	var slow sync.Mutex // попытки входа идут по одной
+	post("login", func(d *json.Decoder) (any, error) {
+		var q cred
+		if err := d.Decode(&q); err != nil {
+			return nil, err
+		}
+		slow.Lock()
+		defer slow.Unlock()
+		u := c.checkUser(q.Name, q.Pass)
+		if u == nil {
+			time.Sleep(time.Second)
+			c.log.add(Event{Type: "Вход", Result: stRejected})
+			return nil, errors.New("неверное имя или пароль")
+		}
+		a.login(u)
+		return ok(nil)
+	})
+	post("setup", func(d *json.Decoder) (any, error) {
+		var q cred
+		if err := d.Decode(&q); err != nil {
+			return nil, err
+		}
+		slow.Lock()
+		defer slow.Unlock()
+		c.mu.Lock()
+		n := len(c.st.Users)
+		c.mu.Unlock()
+		if n > 0 {
+			return nil, errors.New("администратор уже создан")
+		}
+		if err := c.setUser(q.Name, q.Pass, true); err != nil {
+			return nil, err
+		}
+		a.login(c.checkUser(q.Name, q.Pass))
+		return ok(nil)
+	})
+	post("lock", func(*json.Decoder) (any, error) { a.login(nil); c.stopDemo(); return ok(nil) })
+	post("users", func(*json.Decoder) (any, error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		out := []cred{}
+		for _, u := range c.st.Users {
+			out = append(out, cred{Name: u.Name, Admin: u.Admin})
+		}
+		return out, nil
+	})
+	post("userset", func(d *json.Decoder) (any, error) {
+		var q cred
+		if err := d.Decode(&q); err != nil {
+			return nil, err
+		}
+		return ok(c.setUser(q.Name, q.Pass, q.Admin))
+	})
+	post("userdel", func(d *json.Decoder) (any, error) {
+		var n string
+		if err := d.Decode(&n); err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(n, a.me().Name) {
+			return nil, errors.New("нельзя удалить себя")
+		}
+		return ok(c.dropUser(n))
+	})
+	saveCfg := func(d *json.Decoder) (any, error) {
+		var q Config
+		if err := d.Decode(&q); err != nil {
+			return nil, errors.New("неверный файл настроек")
+		}
+		if err := q.validate(); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.st.Cfg = q
+		return ok(c.save())
+	}
+	post("config", saveCfg)
+	post("import", saveCfg)
 	post("start", func(d *json.Decoder) (any, error) {
 		var q struct {
-			Profile string  `json:"profile"`
-			Strict  bool    `json:"strict"`
-			Minutes int     `json:"minutes"`
-			Rules   []TRule `json:"rules"`
+			Template
+			Change bool `json:"change"`
 		}
 		if err := d.Decode(&q); err != nil {
 			return nil, err
 		}
-		if !slices.Contains([]string{"Обычный урок", "Практика", "Контрольная", "Объяснение"}, q.Profile) {
-			return nil, errors.New("неизвестный профиль")
+		return ok(c.start(q.Template, q.Change))
+	})
+	post("undo", func(*json.Decoder) (any, error) { return ok(c.undoLast()) })
+	post("break", func(d *json.Decoder) (any, error) {
+		var on bool
+		if err := d.Decode(&on); err != nil {
+			return nil, err
 		}
-		return ok(c.start(Lesson{Profile: q.Profile, Strict: q.Strict}, q.Minutes, q.Rules))
+		return ok(c.setBreak(on))
+	})
+	post("extra", func(d *json.Decoder) (any, error) {
+		var q struct{ Seat, Minutes int }
+		if err := d.Decode(&q); err != nil {
+			return nil, err
+		}
+		return ok(c.extra(q.Seat, q.Minutes))
+	})
+	post("cat", func(d *json.Decoder) (any, error) { // категория целиком для выбранных мест
+		var q struct {
+			Name    string `json:"name"`
+			Seats   []int  `json:"seats"`
+			Minutes int    `json:"minutes"`
+		}
+		if err := d.Decode(&q); err != nil {
+			return nil, err
+		}
+		return ok(c.addCat(q.Name, q.Seats, q.Minutes))
+	})
+	post("demo", func(d *json.Decoder) (any, error) {
+		var q Demo
+		if err := d.Decode(&q); err != nil {
+			return nil, err
+		}
+		return ok(c.startDemo(q))
+	})
+	post("demopause", func(d *json.Decoder) (any, error) {
+		var on bool
+		if err := d.Decode(&on); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		if c.demo != nil {
+			c.demo.Pause = on
+		}
+		c.mu.Unlock()
+		return ok(nil)
+	})
+	post("demooff", func(*json.Decoder) (any, error) { c.stopDemo(); return ok(nil) })
+	post("collect", func(d *json.Decoder) (any, error) {
+		var seats []int
+		if err := d.Decode(&seats); err != nil {
+			return nil, err
+		}
+		dir, err := c.collectDir()
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range seats {
+			go c.collect(n, dir)
+		}
+		return map[string]string{"dir": dir}, nil
+	})
+	post("openworks", func(*json.Decoder) (any, error) {
+		dir, err := c.collectDir()
+		if err == nil {
+			err = os.MkdirAll(dir, 0o755)
+		}
+		if err == nil {
+			err = exec.Command("explorer", dir).Start()
+		}
+		return ok(err)
+	})
+	post("wake", func(d *json.Decoder) (any, error) {
+		var n int
+		if err := d.Decode(&n); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		m := c.st.MACs[n]
+		c.mu.Unlock()
+		return ok(wake(m))
+	})
+	mux.HandleFunc("/api/upload", func(w http.ResponseWriter, r *http.Request) { // тело запроса — сам файл
+		w.Header().Set("Content-Type", "application/json")
+		fail := func(s string) {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": s})
+		}
+		name := r.URL.Query().Get("name")
+		if _, err := safeRel(name); err != nil || r.Method != http.MethodPost {
+			fail("недопустимое имя файла")
+			return
+		}
+		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, fileMax))
+		if err != nil {
+			fail("файл больше 100 МБ")
+			return
+		}
+		for _, s := range strings.Split(r.URL.Query().Get("seats"), ",") {
+			if n, err := strconv.Atoi(s); err == nil && n >= 1 && n <= seatCount {
+				go c.sendFile(n, name, b)
+			}
+		}
+		w.Write([]byte("{}"))
 	})
 	post("end", func(*json.Decoder) (any, error) { return ok(c.end("досрочно")) })
 	post("extend", func(d *json.Decoder) (any, error) {
@@ -221,6 +457,7 @@ func (a *api) handler() http.Handler {
 		var wg sync.WaitGroup
 		for _, n := range q.Seats { // ошибка одного места не прерывает остальные
 			wg.Add(1)
+			n := n
 			go func() {
 				defer wg.Done()
 				r := c.command(n, q.Type, q.Args)
@@ -270,10 +507,11 @@ func (a *api) handler() http.Handler {
 		defer a.quit()
 		return ok(nil)
 	})
-	mux.HandleFunc("GET /api/frame", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/frame", func(w http.ResponseWriter, r *http.Request) {
 		seat, _ := strconv.Atoi(r.FormValue("seat"))
+		mon, _ := strconv.Atoi(r.FormValue("mon"))
 		width, _ := strconv.Atoi(r.FormValue("w"))
-		b, err := c.getFrame(seat, width)
+		b, err := c.getFrame(seat, width, mon)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
@@ -281,7 +519,7 @@ func (a *api) handler() http.Handler {
 		w.Header().Set("Content-Type", "image/jpeg")
 		w.Write(b)
 	})
-	mux.HandleFunc("GET /api/journal", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/journal", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Write(c.log.csv())
 	})
@@ -290,6 +528,10 @@ func (a *api) handler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.Host != a.host || (r.URL.Path != "/" && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Klass")), []byte(a.token)) != 1) {
 			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if n := strings.TrimPrefix(r.URL.Path, "/api/"); r.URL.Path != "/" && a.me() == nil && !slices.Contains(beforeLogin, n) {
+			http.Error(w, `{"error":"нужен вход"}`, http.StatusUnauthorized)
 			return
 		}
 		mux.ServeHTTP(w, r)

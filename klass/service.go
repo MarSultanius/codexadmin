@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -28,7 +29,8 @@ type service struct{}
 func (service) Execute(_ []string, req <-chan svc.ChangeRequest, st chan<- svc.Status) (bool, uint32) {
 	st <- svc.Status{State: svc.StartPending}
 	stop := make(chan struct{})
-	if err := startClient(clientDir(), false, stop); err != nil {
+	c, err := startClient(clientDir(), false, stop)
+	if err != nil {
 		log.Println(err)
 		return true, 1
 	}
@@ -38,7 +40,8 @@ func (service) Execute(_ []string, req <-chan svc.ChangeRequest, st chan<- svc.S
 		case svc.Interrogate:
 			st <- r.CurrentStatus
 		case svc.Stop, svc.Shutdown:
-			st <- svc.Status{State: svc.StopPending}
+			st <- svc.Status{State: svc.StopPending, WaitHint: 8000}
+			c.restoreNet()
 			close(stop)
 			time.Sleep(300 * time.Millisecond)
 			return false, 0
@@ -47,17 +50,46 @@ func (service) Execute(_ []string, req <-chan svc.ChangeRequest, st chan<- svc.S
 	return false, 0
 }
 
-func startClient(dir string, dev bool, stop chan struct{}) error {
+// restoreNet возвращает сеть ученика перед остановкой службы.
+func (c *Client) restoreNet() {
+	c.mu.Lock()
+	a := c.agent
+	c.cfg.Net = false
+	c.mu.Unlock()
+	if a != nil {
+		a.send(Msg{T: "ui", UI: &AgentUI{}})
+		time.Sleep(700 * time.Millisecond)
+	}
+	c.net.fwMu.Lock()
+	defer c.net.fwMu.Unlock()
+	if err := fwClear(); err != nil {
+		log.Println("брандмауэр:", err)
+	}
+}
+
+func startClient(dir string, dev bool, stop chan struct{}) (*Client, error) {
 	var cfg ClientCfg
 	if err := loadSecret(filepath.Join(dir, "client.dat"), &cfg); err != nil {
-		return fmt.Errorf("настройки места: %w", err)
+		return nil, fmt.Errorf("настройки места: %w", err)
 	}
 	c := newClient(dir, cfg)
-	srv := &http.Server{Addr: extAddr, Handler: c.extHandler(), ReadHeaderTimeout: 5 * time.Second}
-	go func() { log.Println("мост браузера:", srv.ListenAndServe()) }()
+	if cfg.Net { // правила, оставшиеся после внезапного выключения
+		if err := fwClear(); err != nil {
+			log.Println("брандмауэр:", err)
+		}
+	}
+	serve := func(what, addr string, h http.Handler) {
+		srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+		for {
+			log.Println(what, srv.ListenAndServe())
+			time.Sleep(2 * time.Second)
+		}
+	}
+	go serve("мост браузера:", extAddr, c.extHandler())
+	go serve("сетевой фильтр:", proxyAddr, c.proxyHandler())
 	go c.run(stop)
 	go c.superviseAgent(dev, stop)
-	return nil
+	return c, nil
 }
 
 // superviseAgent держит компонент ровно в сеансе учебной учётной записи.
@@ -72,6 +104,9 @@ func (c *Client) superviseAgent(dev bool, stop <-chan struct{}) {
 		if ok {
 			if !dev {
 				c.apps.setSession(sid)
+				c.mu.Lock()
+				c.sid = tokenSID(tok)
+				c.mu.Unlock()
 			}
 			err := c.runAgentProc(tok, stop, func() bool { return dev || windows.WTSGetActiveConsoleSessionId() == sid })
 			log.Println("компонент сеанса завершён:", err)
@@ -150,6 +185,14 @@ func (c *Client) runAgentProc(tok windows.Token, stop <-chan struct{}, same func
 	return cmd.Wait()
 }
 
+func tokenSID(t windows.Token) string {
+	u, err := t.GetTokenUser()
+	if err != nil {
+		return ""
+	}
+	return u.User.Sid.String()
+}
+
 func tokenUser(t windows.Token) string {
 	u, err := t.GetTokenUser()
 	if err != nil {
@@ -166,35 +209,49 @@ func tokenUser(t windows.Token) string {
 
 const edgeKey = `SOFTWARE\Policies\Microsoft\Edge`
 
-// Политики Edge: приватный режим обходит расширение, фоновый Edge искажает проверку готовности.
-var edgePolicies = map[string]uint32{"InPrivateModeAvailability": 1, "BackgroundModeEnabled": 0, "StartupBoostEnabled": 0, "BrowserGuestModeEnabled": 0, "BrowserAddProfileEnabled": 0}
+// Политики Edge нужны только вместе с расширением: приватный режим его обходит.
+var edgePolicies = map[string]uint32{"InPrivateModeAvailability": 1, "BrowserGuestModeEnabled": 0, "BrowserAddProfileEnabled": 0}
 
 type savedSettings struct {
 	Values map[string]*uint32 // nil — значения не было
 	Force  string             // имя добавленного значения ExtensionInstallForcelist
 }
 
-func isAdminAccount(name string) (bool, error) {
-	out, err := exec.Command("powershell", "-NoProfile", "-Command",
-		"$ErrorActionPreference='Stop'; $u=Get-LocalUser -Name $env:KLASS_U; [bool](Get-LocalGroupMember -SID S-1-5-32-544 | ? SID -eq $u.SID)").CombinedOutput()
-	if err != nil {
-		return false, fmt.Errorf("учётная запись %s: %s", name, strings.TrimSpace(string(out)))
-	}
-	return strings.TrimSpace(string(out)) == "True", nil
+type account struct {
+	Name  string
+	Admin bool
 }
 
-func install(server, code, student, ext string, seat int) error {
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		return errors.New("запустите установку от имени администратора")
+// localAccounts — включённые местные учётные записи.
+func localAccounts() ([]account, error) {
+	type info struct { // USER_INFO_1
+		Name, Password *uint16
+		Age, Priv      uint32
+		Home, Comment  *uint16
+		Flags          uint32
+		Script         *uint16
 	}
-	os.Setenv("KLASS_U", student)
-	if adm, err := isAdminAccount(student); err != nil {
-		return err
-	} else if adm {
-		return fmt.Errorf("%s — администратор. Нужна стандартная учебная учётная запись", student)
+	net := windows.NewLazySystemDLL("netapi32.dll")
+	var buf unsafe.Pointer
+	var n, total uint32
+	if e := call(net, "NetUserEnum", 0, 1, 2, uintptr(unsafe.Pointer(&buf)), ^uintptr(0), uintptr(unsafe.Pointer(&n)), uintptr(unsafe.Pointer(&total)), 0); e != 0 {
+		return nil, fmt.Errorf("список учётных записей: %w", syscall.Errno(e))
 	}
-	if _, err := os.Stat(clientDir()); err == nil {
-		return errors.New("компонент уже установлен, сначала выполните uninstall")
+	defer call(net, "NetApiBufferFree", uintptr(buf))
+	var out []account
+	for _, u := range unsafe.Slice((*info)(buf), n) {
+		if u.Flags&2 == 0 && u.Priv != 0 {
+			out = append(out, account{windows.UTF16PtrToString(u.Name), u.Priv == 2})
+		}
+	}
+	return out, nil
+}
+
+func installed() bool { return fileExists(filepath.Join(clientDir(), "client.dat")) }
+
+func install(server, code, ext string, student account, seat int) error {
+	if installed() {
+		return errors.New("программа уже установлена")
 	}
 	if err := os.MkdirAll(clientDir(), 0o700); err != nil {
 		return err
@@ -206,36 +263,26 @@ func install(server, code, student, ext string, seat int) error {
 		return err
 	}
 	// Только SYSTEM и администраторы: здесь ключ устройства и правила.
-	if out, err := exec.Command("icacls", clientDir(), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F").CombinedOutput(); err != nil {
+	if out, err := hidden("icacls", clientDir(), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F").CombinedOutput(); err != nil {
 		return undo(fmt.Errorf("права на папку: %s", out))
 	}
 	cfg, err := enroll(server, code, seat)
 	if err != nil {
 		return undo(fmt.Errorf("привязка: %w", err))
 	}
-	cfg.Student, cfg.ExtID, cfg.BlockBrowsers = student, devExtID, true
+	cfg.Student, cfg.Admin, cfg.ExtID, cfg.Net = student.Name, student.Admin, devExtID, true
 	if ext != "" {
 		cfg.ExtID = ext
 	}
 	if err = saveSecret(filepath.Join(clientDir(), "client.dat"), cfg, true); err != nil {
 		return undo(err)
 	}
-	if err = setEdge(ext); err != nil {
-		return undo(fmt.Errorf("политики Edge: %w", err))
+	if ext != "" {
+		if err = setEdge(ext); err != nil {
+			return undo(fmt.Errorf("политики Edge: %w", err))
+		}
 	}
-	self, err := os.Executable()
-	if err != nil {
-		return undo(err)
-	}
-	b, err := os.ReadFile(self)
-	if err != nil {
-		return undo(err)
-	}
-	exe := filepath.Join(programDir(), "klass.exe")
-	if err = os.MkdirAll(programDir(), 0o755); err == nil {
-		err = os.WriteFile(exe, b, 0o755)
-	}
-	if err != nil {
+	if err = copySelf(); err != nil {
 		return undo(err)
 	}
 	m, err := mgr.Connect()
@@ -243,7 +290,7 @@ func install(server, code, student, ext string, seat int) error {
 		return undo(err)
 	}
 	defer m.Disconnect()
-	s, err := m.CreateService(svcName, exe, mgr.Config{StartType: mgr.StartAutomatic, DisplayName: "Класс: правила урока",
+	s, err := m.CreateService(svcName, studentExe(), mgr.Config{StartType: mgr.StartAutomatic, DisplayName: "Класс: правила урока",
 		Description: "Применяет правила урока на учебном ноутбуке. Экран доступен преподавателю только во время урока."}, "service")
 	if err != nil {
 		return undo(err)
@@ -257,6 +304,60 @@ func install(server, code, student, ext string, seat int) error {
 		return undo(err)
 	}
 	return nil
+}
+
+func studentExe() string { return filepath.Join(programDir(), "KlassStudent.exe") }
+
+func copySelf() error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(self, studentExe()) {
+		return errors.New("запустите новую копию программы, а не установленную")
+	}
+	b, err := os.ReadFile(self)
+	if err != nil {
+		return err
+	}
+	if err = os.MkdirAll(programDir(), 0o755); err != nil {
+		return err
+	}
+	for i := 0; i < 20; i++ { // Windows отпускает файл остановленной службы не сразу
+		if err = os.WriteFile(studentExe(), b, 0o755); err == nil {
+			return nil
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return err
+}
+
+// update меняет программу, сохраняя привязку и место.
+func update() error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := stopService(m)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	old, err := os.ReadFile(studentExe())
+	if err != nil {
+		return err
+	}
+	if err = copySelf(); err == nil {
+		if err = s.Start(); err == nil {
+			return nil
+		}
+	}
+	os.WriteFile(studentExe(), old, 0o755) // прежняя версия возвращается
+	if e := s.Start(); e != nil {
+		return fmt.Errorf("%w; прежняя версия не запустилась: %v", err, e)
+	}
+	return fmt.Errorf("оставлена прежняя версия: %w", err)
 }
 
 func setEdge(ext string) error {
@@ -303,6 +404,36 @@ func setEdge(ext string) error {
 	return nil
 }
 
+// addExt подключает расширение на уже установленном месте.
+func addExt(id string) error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("нужны права администратора: %w", err)
+	}
+	defer m.Disconnect()
+	if err = restoreEdge(); err != nil {
+		return err
+	}
+	if err = setEdge(id); err != nil {
+		return err
+	}
+	var cfg ClientCfg
+	p := filepath.Join(clientDir(), "client.dat")
+	if err = loadSecret(p, &cfg); err != nil {
+		return err
+	}
+	cfg.ExtID = id
+	if err = saveSecret(p, cfg, true); err != nil {
+		return err
+	}
+	s, err := stopService(m)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	return s.Start()
+}
+
 func restoreEdge() error {
 	var old savedSettings
 	err := loadSecret(filepath.Join(clientDir(), "before.dat"), &old)
@@ -345,7 +476,7 @@ func stopService(m *mgr.Mgr) (*mgr.Service, error) {
 		return nil, err
 	}
 	s.Control(svc.Stop)
-	for range 50 {
+	for i := 0; i < 50; i++ {
 		q, err := s.Query()
 		if err == nil && q.State == svc.Stopped {
 			return s, nil
@@ -372,6 +503,9 @@ func uninstall() error {
 	}
 	if err != nil && !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return err
+	}
+	if err = fwClear(); err != nil {
+		return fmt.Errorf("брандмауэр: %w", err)
 	}
 	if err = restoreEdge(); err != nil {
 		return fmt.Errorf("настройки Edge не восстановлены, папка данных сохранена: %w", err)

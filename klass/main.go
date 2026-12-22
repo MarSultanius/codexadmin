@@ -1,8 +1,8 @@
-// Klass — управление компьютерным классом. Одна программа, роль задаёт команда.
+// Klass — управление компьютерным классом. Из одного кода собираются две программы:
+// KlassTeacher.exe и KlassStudent.exe, роль задаётся при сборке (build.sh).
 package main
 
 import (
-	"bufio"
 	"flag"
 	"fmt"
 	"log"
@@ -13,39 +13,45 @@ import (
 	"golang.org/x/sys/windows/svc"
 )
 
+var role = "dev" // teacher | student | dev
+
 const usage = `Класс ` + version + `
 
-На ноутбуке преподавателя:
-  klass console [-data папка] [-listen :47900]
+KlassTeacher.exe   окно преподавателя
+KlassStudent.exe   установка на ноутбук ученика (двойной щелчок)
 
-На ноутбуке ученика, от имени администратора:
-  klass install -server ИМЯ-ПК-УЧИТЕЛЯ -seat 3 -student ИМЯ_УЧЕНИКА -code КОД [-ext ID_ИЗ_МАГАЗИНА]
-  klass release      аварийно снять правила урока
-  klass uninstall    удалить и вернуть прежние настройки
+Команды KlassStudent.exe от имени администратора:
+  release      аварийно снять правила урока
+  uninstall    удалить и вернуть прежние настройки
+  ext ID       подключить расширение Edge из магазина
 
-Для разработки, без службы и прав администратора:
-  klass dev-enroll -server 127.0.0.1 -seat 1 -code КОД -data папка
-  klass dev-client -data папка`
+Команда KlassTeacher.exe:
+  reset-users  забыли пароль: удалить всех преподавателей и создать администратора заново
+
+Для разработки: console, dev-enroll, dev-client (см. tools/check_live.py)`
 
 func main() {
-	cmd := ""
-	if len(os.Args) > 1 {
-		cmd = os.Args[1]
-	} else if strings.Contains(strings.ToLower(filepath.Base(os.Args[0])), "teacher") {
-		cmd = "console"
+	cmd := map[string]string{"teacher": "console", "student": "setup"}[role]
+	args := os.Args[1:]
+	if len(args) > 0 {
+		cmd, args = args[0], args[1:]
+	}
+	// Программа преподавателя не должна работать службой, а ученическая — открывать консоль учителя.
+	if only := map[string]string{"console": "teacher", "allow": "teacher", "reset-users": "teacher", "setup": "student", "service": "student", "agent": "student", "uninstall": "student",
+		"release": "student", "ext": "student", "dev-enroll": "dev", "dev-client": "dev"}[cmd]; role != "dev" && only != role {
+		cmd = ""
 	}
 	f := flag.NewFlagSet(cmd, flag.ExitOnError)
 	conf, _ := os.UserConfigDir()
 	data := f.String("data", filepath.Join(conf, "KlassTeacher"), "папка данных")
 	listen := f.String("listen", ":"+coordPort, "адрес для ноутбуков учеников")
-	server := f.String("server", "", "имя или адрес ноутбука преподавателя")
+	server := f.String("server", "", "адрес преподавателя")
 	code := f.String("code", "", "код привязки")
-	student := f.String("student", "", "учебная учётная запись Windows")
-	ext := f.String("ext", "", "ID расширения из Edge Add-ons")
 	seat := f.Int("seat", 0, "номер места")
 	nobrowser := f.Bool("nobrowser", false, "не открывать окно")
-	if len(os.Args) > 2 {
-		f.Parse(os.Args[2:])
+	f.StringVar(&testHosts, "testhosts", "", "куда вести узлы *.test")
+	if cmd != "ext" {
+		f.Parse(args)
 	}
 	if *server != "" && !strings.Contains(*server, ":") {
 		*server += ":" + coordPort
@@ -60,29 +66,41 @@ func main() {
 		}
 		err = svc.Run(svcName, service{})
 	case "console":
-		err = runConsole(*data, *listen, !*nobrowser)
-	case "install":
-		if *server == "" || *student == "" || *code == "" || *seat < 1 || *seat > seatCount {
-			err = fmt.Errorf("нужны -server, -seat 1–8, -student и -code")
-			break
+		if !*nobrowser {
+			firstRun(*data)
 		}
-		fmt.Printf("Этот ноутбук станет местом %02d, учётная запись %s. Верно? (да/нет): ", *seat, *student)
-		s, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		if a := strings.ToLower(strings.TrimSpace(s)); a != "да" && a != "y" && a != "yes" {
-			fmt.Println("Отменено.")
-			return
+		if err = runConsole(*data, *listen, !*nobrowser); err != nil && !*nobrowser {
+			message(err.Error())
 		}
-		if err = install(*server, *code, *student, *ext, *seat); err == nil {
-			fmt.Println("Готово. Место подключится само после входа ученика.")
+	case "allow":
+		err = allowTeacher()
+	case "reset-users":
+		var c *Coord
+		if c, err = newCoord(*data, ""); err == nil {
+			c.st.Users = nil
+			err = c.save()
 		}
+		if err == nil {
+			message("Преподаватели удалены. Откройте программу и создайте администратора.")
+		} else {
+			message(err.Error())
+		}
+	case "setup":
+		err = setupStudent()
 	case "uninstall":
 		if err = uninstall(); err == nil {
-			fmt.Println("Удалено, прежние настройки Edge возвращены.")
+			fmt.Println("Удалено, прежние настройки возвращены.")
 		}
 	case "release":
 		if err = releaseLocal(); err == nil {
 			fmt.Println("Правила урока сняты.")
 		}
+	case "ext":
+		if len(args) != 1 || len(args[0]) != 32 {
+			err = fmt.Errorf("укажите ID расширения из магазина, 32 буквы")
+			break
+		}
+		err = addExt(args[0])
 	case "dev-enroll":
 		var cfg *ClientCfg
 		if cfg, err = enroll(*server, *code, *seat); err == nil {
@@ -90,7 +108,9 @@ func main() {
 			err = saveSecret(filepath.Join(*data, "client.dat"), cfg, false)
 		}
 	case "dev-client":
-		if err = startClient(*data, true, make(chan struct{})); err == nil {
+		// Режим «только разрешённые программы» здесь видит лишь klasstest*: окна разработчика не закрываются.
+		onlyPrefix = "klasstest"
+		if _, err = startClient(*data, true, make(chan struct{})); err == nil {
 			select {}
 		}
 	default:

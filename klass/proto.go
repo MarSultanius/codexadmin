@@ -26,6 +26,7 @@ type Msg struct {
 	UI     *AgentUI   `json:"ui,omitempty"`
 	Agent  *AgentInfo `json:"agent,omitempty"`
 	Width  int        `json:"width,omitempty"`
+	Mon    int        `json:"mon,omitempty"`
 	Text   string     `json:"text,omitempty"`
 }
 
@@ -62,10 +63,33 @@ type State struct {
 	Pending []string `json:"pending"` // что из правил ещё не выполнено
 	App     string   `json:"app"`
 	Domain  string   `json:"domain"`
+	Sites   []string `json:"sites"`   // узлы, с которыми сейчас работают браузеры
+	Blocked []string `json:"blocked"` // что закрыл режим «только разрешённые» за 5 минут
+	Events  []Notice `json:"events"`
+	Tech    Tech     `json:"tech"`
+	Vol     int      `json:"vol"`
+	Muted   bool     `json:"muted"`
+	Mons    int      `json:"mons"`
+	Tabs    int      `json:"tabs"`    // -1: расширения нет
+	Notes   []string `json:"notes"`   // не мешает уроку, но важно знать
 	Control string   `json:"control"` // "" | help | exclusive
 	Left    int      `json:"left"`    // секунд до возврата ввода
-	Hand    bool     `json:"hand"`
-	Asks    []string `json:"asks"` // просьбы открыть сайт
+	Need    string   `json:"need"`    // просьба ученика
+	Asks    []string `json:"asks"`    // просьбы открыть сайт
+}
+
+// Notice — событие, связанное с правилами урока. Не доказательство списывания.
+type Notice struct {
+	At   int64  `json:"at"`
+	Kind string `json:"kind"` // site | app
+	Key  string `json:"key"`
+	Text string `json:"text"`
+}
+
+type WinInfo struct {
+	Pid    uint32 `json:"pid"`
+	Active bool   `json:"active"`
+	Min    bool   `json:"min"`
 }
 
 type Enroll struct {
@@ -92,15 +116,23 @@ type AgentUI struct {
 	Profile string `json:"profile"`
 	Ends    int64  `json:"ends"`
 	Viewing bool   `json:"viewing"`
+	Proxy   bool   `json:"proxy"`
+	NoClip  bool   `json:"noclip"`
+	Break   bool   `json:"break"`
 }
 
 type AgentInfo struct {
-	Locked  bool   `json:"locked"`
-	Bar     bool   `json:"bar"` // индикатор виден ученику
-	App     string `json:"app"`
-	Control string `json:"control"`
-	Left    int    `json:"left"`
-	Hand    bool   `json:"hand"`
+	Locked  bool      `json:"locked"`
+	Bar     bool      `json:"bar"` // индикатор виден ученику
+	App     string    `json:"app"`
+	Control string    `json:"control"`
+	Left    int       `json:"left"`
+	Need    string    `json:"need"`
+	Wins    []WinInfo `json:"wins"`
+	Vol     int       `json:"vol"`
+	Muted   bool      `json:"muted"`
+	Mons    int       `json:"mons"`
+	Proxy   bool      `json:"proxy"`
 }
 
 // link: [вид 1 байт][длина 4 байта][данные]. J — JSON, F — кадр JPEG.

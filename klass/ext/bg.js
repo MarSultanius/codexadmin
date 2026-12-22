@@ -60,6 +60,13 @@ async function command(c) {
       const still = await chrome.tabs.get(id).then(() => true, () => false);
       return done(still ? 'Частично' : 'Применено', still ? 'вкладка просит подтвердить закрытие: есть несохранённые данные' : '');
     }
+    if (c.type === 'closeOthers') { // остаются вкладки задания
+      const keep = (c.args.keep || '').split(',').filter(Boolean), tabs = await chrome.tabs.query({});
+      const bad = tabs.filter(t => /^https?:/.test(t.url || '') && !keep.some(k => { const h = new URL(t.url).hostname; return h === k || h.endsWith('.' + k); }));
+      if (bad.length === tabs.length) await chrome.tabs.create({});
+      await chrome.tabs.remove(bad.map(t => t.id));
+      return done('Применено');
+    }
     if (c.type === 'openURL') {
       await chrome.tabs.create({ url: c.args.url });
       return done('Применено');
@@ -75,7 +82,7 @@ async function loop() {
   running = true;
   for (;;) {
     try {
-      const m = await post('/poll', { ver, left, host });
+      const m = await post('/poll', { ver, left, host, tabs: (await chrome.tabs.query({})).length });
       if (m.ver !== ver) {
         await setRules(m.rules);
         if (await sweep(await chrome.tabs.query({}))) await wait(1500);

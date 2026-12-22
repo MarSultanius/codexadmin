@@ -5,17 +5,17 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"klass/slices"
 	"log"
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"sync"
 	"time"
 )
 
-const version = "0.1-pilot"
+const version = "0.2"
 
 type ClientCfg struct {
 	Server        string // имя или адрес ноутбука преподавателя с портом
@@ -24,11 +24,13 @@ type ClientCfg struct {
 	Student       string // учебная учётная запись; в других сеансах агент не запускается
 	ExtID         string
 	Base          []Rule // базовые запреты организации, меняет администратор
-	BlockBrowsers bool   // при правилах сайтов закрывать браузеры без расширения
+	Net           bool   // управлять брандмауэром, сетью и питанием; false в режиме разработки
+	Admin         bool   // ученик работает с правами администратора: защита неполная
 }
 
 // Agent — процесс в сеансе ученика: экран, ввод, индикатор.
 type Agent interface{ send(Msg) error }
+type rawAgent interface{ raw(byte, []byte) error }
 
 type savedPolicy struct {
 	Saved  int64
@@ -36,30 +38,37 @@ type savedPolicy struct {
 }
 
 type Client struct {
-	mu       sync.Mutex
-	dir      string
-	cfg      ClientCfg
-	pol      Policy
-	mono     map[string]time.Time // сроки по монотонным часам: перевод часов их не сдвинет
-	since    map[string]time.Time // когда запрет программы вступил в силу
-	seen     map[string]int64     // выполненные команды → срок хранения
-	online   bool
-	clockBad bool
-	srv      *link
-	agent    Agent
-	ainfo    AgentInfo
-	session  string // ok | nologin
-	viewed   time.Time
-	acks     map[string]chan Ack
-	asks     []string
-	ext      extState
-	apps     *appWatch
-	kick     chan struct{}
+	mu         sync.Mutex
+	dir        string
+	cfg        ClientCfg
+	pol        Policy
+	mono       map[string]time.Time // сроки по монотонным часам: перевод часов их не сдвинет
+	since      map[string]time.Time // когда запрет программы вступил в силу
+	seen       map[string]int64     // выполненные команды → срок хранения
+	online     bool
+	clockBad   bool
+	srv        *link
+	agent      Agent
+	ainfo      AgentInfo
+	session    string // ok | nologin
+	viewed     time.Time
+	acks       map[string]chan Ack
+	asks       []string
+	ext        extState
+	apps       *appWatch
+	net        netFilter
+	sid        string // SID ученика, для поиска его браузеров
+	events     []Notice
+	strictHits map[string]int64
+	openBanned []string
+	tech       Tech
+	mac        string
 }
 
 func newClient(dir string, cfg ClientCfg) *Client {
 	c := &Client{dir: dir, cfg: cfg, session: "nologin", since: map[string]time.Time{}, seen: map[string]int64{},
-		acks: map[string]chan Ack{}, apps: newAppWatch(), kick: make(chan struct{}, 1)}
+		acks: map[string]chan Ack{}, apps: newAppWatch()}
+	c.net.conns, c.net.sites, c.strictHits = map[*tunnel]struct{}{}, map[string]int64{}, map[string]int64{}
 	c.ext.wake = make(chan struct{})
 	var s savedPolicy
 	if b, err := os.ReadFile(c.polPath()); err == nil && json.Unmarshal(b, &s) == nil {
@@ -125,6 +134,7 @@ func (c *Client) changed() {
 	}
 	c.ext.poke()
 	c.tellAgent()
+	go c.recheck()
 }
 
 func (c *Client) tellAgent() {
@@ -133,8 +143,9 @@ func (c *Client) tellAgent() {
 	}
 	u := &AgentUI{Viewing: c.online && time.Since(c.viewed) < 5*time.Second}
 	if l := c.pol.Lesson; l != nil {
-		u.Lesson, u.Profile, u.Ends = true, l.Profile, l.Ends
+		u.Lesson, u.Profile, u.Ends, u.NoClip, u.Break = true, l.Profile, l.Ends, l.NoClip, l.Break
 	}
+	u.Proxy = c.cfg.Net && c.wantNet()
 	go c.agent.send(Msg{T: "ui", UI: u})
 }
 
@@ -164,7 +175,32 @@ func (c *Client) applyPolicy(p Policy) error {
 
 func (c *Client) run(stop <-chan struct{}) {
 	go func() {
-		t := time.NewTicker(300 * time.Millisecond)
+		t := time.NewTicker(100 * time.Millisecond)
+		go func() {
+			var probe techProbe
+			for {
+				x := probe.read()
+				c.mu.Lock()
+				x.MAC = c.mac
+				c.tech = x
+				c.mu.Unlock()
+				select {
+				case <-stop:
+					return
+				case <-time.After(5 * time.Second):
+				}
+			}
+		}()
+		go func() { // netsh медленный и не должен задерживать остальное
+			for {
+				c.syncNet()
+				select {
+				case <-stop:
+					return
+				case <-time.After(1500 * time.Millisecond):
+				}
+			}
+		}()
 		for i := 0; ; i++ {
 			select {
 			case <-stop:
@@ -172,8 +208,13 @@ func (c *Client) run(stop <-chan struct{}) {
 			case <-t.C:
 			}
 			c.mu.Lock()
+			hurry := c.pol.Lesson != nil && c.pol.Lesson.AppsOnly
+			if i%3 != 0 && !hurry { // чаще смотрим только на контрольной
+				c.mu.Unlock()
+				continue
+			}
 			c.expire()
-			if i%3 == 0 {
+			if i%9 == 0 {
 				c.tellAgent()
 			}
 			c.mu.Unlock()
@@ -183,6 +224,7 @@ func (c *Client) run(stop <-chan struct{}) {
 	for {
 		if err := c.session1(stop); err != nil {
 			log.Println("связь:", err)
+			c.rediscover()
 		}
 		select {
 		case <-stop:
@@ -228,7 +270,7 @@ func (c *Client) session1(stop <-chan struct{}) error {
 	}()
 	l := &link{r: t, w: t}
 	c.mu.Lock()
-	c.srv, c.online = l, true
+	c.srv, c.online, c.mac = l, true, macTo(t.LocalAddr())
 	c.mu.Unlock()
 	defer func() { // просмотр и ввод заканчиваются сразу, запреты действуют до срока
 		c.mu.Lock()
@@ -242,9 +284,18 @@ func (c *Client) session1(stop <-chan struct{}) error {
 	}()
 	for {
 		t.SetDeadline(time.Now().Add(4 * time.Second)) // пульс каждую секунду
-		m, _, err := l.recv()
+		m, jpg, err := l.recv()
 		if err != nil {
 			return err
+		}
+		if jpg != nil {
+			c.mu.Lock()
+			a, on := c.agent, c.pol.Lesson != nil
+			c.mu.Unlock()
+			if r, ok := a.(rawAgent); ok && on {
+				r.raw('F', jpg)
+			}
+			continue
 		}
 		c.fromCoord(l, m)
 	}
@@ -267,6 +318,10 @@ func (c *Client) fromCoord(l *link, m Msg) {
 			if err := c.applyPolicy(*m.Policy); err != nil {
 				log.Println("правила отклонены:", err)
 			}
+		}
+	case "demo":
+		if a != nil && (lesson || m.Text == "off") {
+			a.send(m)
 		}
 	case "frame":
 		if !lesson || a == nil || m.Width < 64 || m.Width > 1920 {
@@ -318,6 +373,7 @@ func (c *Client) exec(cmd Cmd) Ack {
 	switch {
 	case dup:
 		return rej("повтор команды")
+	case slices.Contains(anytime, cmd.Type):
 	case l == nil || l.ID != cmd.Lesson:
 		return rej("этот урок не идёт")
 	}
@@ -332,11 +388,22 @@ func (c *Client) exec(cmd Cmd) Ack {
 		if err != nil || u.Scheme != "https" || u.Host == "" {
 			return rej("нужна ссылка https://")
 		}
-		return c.extCall(cmd.Type, arg)
-	case "listTabs", "closeTab":
+		if c.extAlive() {
+			return c.extCall(cmd.Type, arg)
+		}
+		// Без расширения ссылку открывает браузер по умолчанию.
+	case "listTabs", "closeTab", "closeOthers":
 		return c.extCall(cmd.Type, arg)
 	case "closeApp":
 		return c.closeApp(arg["app"])
+	case "listApps":
+		c.mu.Lock()
+		w := c.ainfo.Wins
+		c.mu.Unlock()
+		b, _ := json.Marshal(c.apps.list(w))
+		return Ack{Status: stApplied, Data: b}
+	case "power":
+		return c.power(arg["op"], cmd)
 	case "message", "attention":
 		if len(arg["text"]) > 1000 {
 			return rej("слишком длинный текст")
@@ -349,7 +416,17 @@ func (c *Client) exec(cmd Cmd) Ack {
 	if a == nil || session != "ok" {
 		return rej("ученик не вошёл в учебную учётную запись")
 	}
-	return c.askAgent(Msg{T: "cmd", Cmd: &cmd}, cmd.ID, 6*time.Second)
+	wait := 6 * time.Second
+	if cmd.Type == "askShare" {
+		wait = 10 * time.Second
+	}
+	return c.askAgent(Msg{T: "cmd", Cmd: &cmd}, cmd.ID, wait)
+}
+
+func (c *Client) extAlive() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Since(c.ext.last) < 40*time.Second
 }
 
 func (c *Client) askAgent(m Msg, id string, wait time.Duration) Ack {
@@ -390,6 +467,9 @@ func (c *Client) fromAgent(m Msg, jpg []byte) {
 	if m.Agent != nil {
 		c.ainfo = *m.Agent
 	}
+	if m.T == "ask" && hostRe.MatchString(m.Text) {
+		c.ask(m.Text)
+	}
 	if m.Ack != nil {
 		if ch := c.acks[m.Ack.ID]; ch != nil {
 			ch <- *m.Ack
@@ -399,11 +479,30 @@ func (c *Client) fromAgent(m Msg, jpg []byte) {
 }
 
 func (c *Client) state() State {
-	procs := c.apps.running()
+	procs, sites := c.apps.running(), c.net.recent()
+	c.net.mu.Lock()
+	fwErr := c.net.fwErr
+	c.net.mu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := State{Client: version, Ver: c.pol.Ver, Session: c.session, Issues: []string{}, Pending: []string{}, App: c.ainfo.App,
-		Domain: c.ext.host, Control: c.ainfo.Control, Left: c.ainfo.Left, Hand: c.ainfo.Hand, Asks: slices.Clone(c.asks)}
+		Domain: c.ext.host, Control: c.ainfo.Control, Left: c.ainfo.Left, Need: c.ainfo.Need, Asks: slices.Clone(c.asks),
+		Events: slices.Clone(c.events), Tech: c.tech, Vol: c.ainfo.Vol, Muted: c.ainfo.Muted, Mons: c.ainfo.Mons, Tabs: -1, Notes: []string{}, Blocked: []string{}, Sites: []string{}}
+	if c.pol.Lesson != nil {
+		s.Sites = sites
+	}
+	for h, at := range c.strictHits {
+		if nowMs()-at < 300000 {
+			s.Blocked = append(s.Blocked, h)
+		} else {
+			delete(c.strictHits, h)
+		}
+	}
+	slices.Sort(s.Blocked)
+	ext := time.Since(c.ext.last) < 40*time.Second
+	if ext {
+		s.Tabs = c.ext.tabs
+	}
 	if c.session == "ok" && c.ainfo.Locked {
 		s.Session = "locked"
 	}
@@ -414,29 +513,115 @@ func (c *Client) state() State {
 		if c.agent == nil || (!c.ainfo.Bar && !c.ainfo.Locked) {
 			s.Issues = append(s.Issues, "Индикатор урока не виден ученику. Перезапускается.")
 		}
-		s.Issues = append(s.Issues, c.ext.issues(procs)...)
-		if !c.cfg.BlockBrowsers {
-			for _, a := range catalog {
-				if a.Browser && procs[a.ID] {
-					s.Issues = append(s.Issues, a.Title+": браузер без правил. Закройте его.")
-				}
+		if c.cfg.Admin {
+			s.Notes = append(s.Notes, "Ученик работает с правами администратора и может отключить программу.")
+		}
+		if c.wantNet() {
+			if c.cfg.Net && !c.ainfo.Proxy && !c.ainfo.Locked {
+				s.Pending = append(s.Pending, "Сетевой фильтр включается")
+			}
+			if fwErr != "" {
+				s.Issues = append(s.Issues, fwErr)
+			}
+			if !c.cfg.Net {
+				s.Notes = append(s.Notes, "Режим разработки: брандмауэр и настройки сети не меняются.")
 			}
 		}
 	}
-	if c.hasSiteRules() {
+	if ext && c.wantNet() { // расширение необязательно, но если работает, его ответ проверяем
 		if h := c.ext.want(c.pol.webRules(nowMs())); c.ext.ver != h {
 			s.Pending = append(s.Pending, "Правила сайтов ещё не подтверждены браузером")
 		} else if c.ext.left > 0 {
 			s.Pending = append(s.Pending, "Остались открытые запрещённые вкладки: "+strconv.Itoa(c.ext.left))
 		}
 	}
-	for id := range c.pol.blockedApps(nowMs()) {
-		if procs[id] {
-			s.Pending = append(s.Pending, appByID(id).Title+" ещё открыта. Ученику предложено закрыть.")
+	if !ext {
+		for _, r := range c.pol.active(nowMs()) {
+			if r.Kind == "site" && (r.Match == "path" || r.Match == "url") {
+				s.Issues = append(s.Issues, "Правило для отдельной страницы требует расширения в браузере. Без него действуют правила для целых сайтов.")
+				break
+			}
 		}
+	}
+	_ = procs
+	for _, t := range c.openBanned {
+		s.Pending = append(s.Pending, t+" ещё открыта. Ученику предложено закрыть.")
 	}
 	slices.Sort(s.Pending)
 	return s
 }
 
-func (c *Client) hasSiteRules() bool { return len(c.pol.webRules(nowMs())) > 0 }
+// event добавляет событие для преподавателя, повторы за минуту объединяет. Под c.mu.
+func (c *Client) event(kind, key, text string) bool {
+	now := nowMs()
+	for i := range c.events {
+		if e := &c.events[i]; e.Kind == kind && e.Key == key && now-e.At < 60000 {
+			return false
+		}
+	}
+	c.events = append(c.events, Notice{now, kind, key, text})
+	if len(c.events) > 15 {
+		c.events = slices.Clone(c.events[len(c.events)-15:])
+	}
+	return true
+}
+
+func (c *Client) siteBlocked(host string, r *WebRule) {
+	c.mu.Lock()
+	a := c.agent
+	if r.Rule == "strict" { // сюда попадают и вспомогательные узлы страниц, поэтому без уведомлений
+		if len(c.strictHits) < 200 && hostRe.MatchString(host) {
+			c.strictHits[host] = nowMs()
+		}
+		c.mu.Unlock()
+		if a != nil {
+			a.send(Msg{T: "blocked", Text: host})
+		}
+		return
+	}
+	fresh := c.event("site", host, "Доступ ограничен: "+host)
+	c.mu.Unlock()
+	if a != nil && fresh {
+		t := host + " закрыт"
+		if r.Until != 0 {
+			t += " до " + time.UnixMilli(r.Until).Format("15:04")
+		}
+		a.send(Msg{T: "blocked", Text: host})
+		a.send(Msg{T: "note", Text: t + ". " + r.Reason})
+	}
+}
+
+func (c *Client) ask(host string) { // под c.mu
+	if !slices.Contains(c.asks, host) && len(c.asks) < 5 {
+		c.asks = append(c.asks, clip(host, 253))
+	}
+}
+
+// Команды, которые доступны и вне урока. Экран, ввод и файлы сюда не входят.
+var anytime = []string{"power"}
+
+func (c *Client) power(op string, cmd Cmd) Ack {
+	rej := func(s string) Ack { return Ack{Status: stRejected, Reason: s} }
+	if !c.cfg.Net {
+		return rej("в режиме разработки питание не меняется")
+	}
+	run := func(a ...string) Ack {
+		if err := hidden("shutdown", a...).Run(); err != nil {
+			return rej("Windows отклонила команду")
+		}
+		return Ack{Status: stApplied}
+	}
+	const text = "Преподаватель завершает работу компьютера через минуту. Сохрани работу."
+	switch op { // без /f: программа с несохранённой работой остановит выключение
+	case "shutdown":
+		return run("/s", "/t", "60", "/c", text)
+	case "restart":
+		return run("/r", "/t", "60", "/c", text)
+	case "cancel":
+		return run("/a")
+	case "lock", "sleep":
+		id := randHex(6)
+		return c.askAgent(Msg{T: "cmd", Cmd: &Cmd{ID: id, Type: op}}, id, 5*time.Second)
+	}
+	return rej("неизвестная команда")
+}

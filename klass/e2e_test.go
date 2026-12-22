@@ -32,7 +32,7 @@ func (f *fakeAgent) send(m Msg) error {
 
 func eventually(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	for range 100 {
+	for i := 0; i < 100; i++ {
 		if f() {
 			return
 		}
@@ -127,7 +127,7 @@ func TestSeatIsolationAndOffline(t *testing.T) { // T06, T07, T10, T14
 	c3, _, stop3 := startSeat(t, d3, cfg3)
 	c4, _, _ := startSeat(t, t.TempDir(), cfg4)
 	eventually(t, "связь", func() bool { return r.online(3) && r.online(4) })
-	if err := r.c.start(Lesson{Profile: "Обычный урок"}, 1, nil); err != nil {
+	if err := r.c.begin(Lesson{Profile: "Обычный урок"}, 1, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.c.addRule(ban(3), 0); err != nil {
@@ -242,15 +242,15 @@ func TestTrust(t *testing.T) { // T13
 	}
 	c, _, _ := startSeat(t, t.TempDir(), cfg)
 	eventually(t, "связь", func() bool { return r.online(1) })
-	if _, err := r.c.getFrame(1, 320); err == nil {
+	if _, err := r.c.getFrame(1, 320, 0); err == nil {
 		t.Fatal("кадр вне урока")
 	}
 	// Место само отказывает вне урока, даже если координатор попросит.
 	if a := c.exec(Cmd{ID: "1", Seat: 1, Type: "control", Issued: 1, Expires: 2}); a.Status != stRejected {
 		t.Fatal("управление вне урока", a)
 	}
-	r.c.start(Lesson{Profile: "Практика"}, 1, nil)
-	eventually(t, "кадр", func() bool { b, _ := r.c.getFrame(1, 320); return string(b) == "кадр" })
+	r.c.begin(Lesson{Profile: "Практика"}, 1, nil)
+	eventually(t, "кадр", func() bool { b, _ := r.c.getFrame(1, 320, 0); return string(b) == "кадр" })
 	id := r.c.st.Lesson.ID
 	cmd := Cmd{ID: "2", Lesson: id, Seat: 1, Type: "message", Args: map[string]string{"text": "a"}, Issued: 1, Expires: 2}
 	if a := c.exec(cmd); a.Status != stApplied {
@@ -281,7 +281,7 @@ func TestControlReleasedWithoutUI(t *testing.T) {
 	r := newRig(t)
 	_, a, _ := startSeat(t, t.TempDir(), r.enroll(t, 1))
 	eventually(t, "связь", func() bool { return r.online(1) })
-	r.c.start(Lesson{Profile: "Практика"}, 1, nil)
+	r.c.begin(Lesson{Profile: "Практика"}, 1, nil)
 	time.Sleep(200 * time.Millisecond)
 	r.c.view()
 	if x := r.c.command(1, "control", map[string]string{"mode": "exclusive"}); x.Status != stApplied {

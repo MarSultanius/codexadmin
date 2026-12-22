@@ -5,8 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"klass/slices"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 )
@@ -25,6 +25,7 @@ type extState struct {
 	ver   string // какие правила расширение подтвердило
 	left  int
 	host  string
+	tabs  int
 	queue []extCmd
 	wake  chan struct{}
 }
@@ -37,18 +38,6 @@ func (e *extState) want(rs []WebRule) string {
 	return hex.EncodeToString(h[:8])
 }
 
-func (e *extState) issues(procs map[string]bool) []string {
-	switch {
-	case time.Since(e.last) < 40*time.Second:
-		return nil
-	case procs["edge"]:
-		return []string{"Расширение в Edge не отвечает. Проверьте, что оно включено."}
-	case e.last.IsZero():
-		return []string{"Edge ещё не открывали. Откройте его один раз для проверки."}
-	}
-	return nil
-}
-
 // extCall ставит команду расширению и ждёт результат.
 func (c *Client) extCall(typ string, args map[string]string) Ack {
 	id := randHex(6)
@@ -56,7 +45,7 @@ func (c *Client) extCall(typ string, args map[string]string) Ack {
 	c.mu.Lock()
 	if time.Since(c.ext.last) > 40*time.Second {
 		c.mu.Unlock()
-		return Ack{Status: stRejected, Reason: "Edge закрыт или расширение не отвечает"}
+		return Ack{Status: stRejected, Reason: "нужно расширение в браузере. Без него сайт можно запретить: соединение оборвётся"}
 	}
 	c.acks[id] = ch
 	c.ext.queue = append(c.ext.queue, extCmd{id, typ, args})
@@ -81,8 +70,8 @@ func (c *Client) extCall(typ string, args map[string]string) Ack {
 func (c *Client) extHandler() http.Handler {
 	mux := http.NewServeMux()
 	handle := func(path string, f func(b []byte) (any, error)) {
-		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("Origin") != "chrome-extension://"+c.cfg.ExtID || r.Host != extAddr {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.Header.Get("Origin") != "chrome-extension://"+c.cfg.ExtID || r.Host != extAddr {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
@@ -103,6 +92,7 @@ func (c *Client) extHandler() http.Handler {
 			Ver  string `json:"ver"`
 			Left int    `json:"left"`
 			Host string `json:"host"`
+			Tabs int    `json:"tabs"`
 		}
 		if err := json.Unmarshal(b, &q); err != nil {
 			return nil, err
@@ -115,7 +105,7 @@ func (c *Client) extHandler() http.Handler {
 		stop := time.After(15 * time.Second)
 		for {
 			c.mu.Lock()
-			c.ext.last, c.ext.ver, c.ext.left, c.ext.host = time.Now(), q.Ver, q.Left, clip(q.Host, 253)
+			c.ext.last, c.ext.ver, c.ext.left, c.ext.host, c.ext.tabs = time.Now(), q.Ver, q.Left, clip(q.Host, 253), q.Tabs
 			rs := c.pol.webRules(nowMs())
 			r := reply{c.ext.want(rs), rs, c.ext.queue}
 			wake := c.ext.wake
@@ -163,9 +153,7 @@ func (c *Client) extHandler() http.Handler {
 			return nil, http.ErrNotSupported
 		}
 		c.mu.Lock()
-		if !slices.Contains(c.asks, host) && len(c.asks) < 5 {
-			c.asks = append(c.asks, clip(host, 253))
-		}
+		c.ask(host)
 		c.mu.Unlock()
 		return struct{}{}, nil
 	})
