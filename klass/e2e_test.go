@@ -120,6 +120,7 @@ func ban(seats ...int) TRule {
 }
 
 func TestSeatIsolationAndOffline(t *testing.T) { // T06, T07, T10, T14
+	t.Parallel()
 	r := newRig(t)
 	cfg3, cfg4, cfg8 := r.enroll(t, 3), r.enroll(t, 4), r.enroll(t, 8)
 	d3 := t.TempDir()
@@ -176,6 +177,7 @@ func TestSeatIsolationAndOffline(t *testing.T) { // T06, T07, T10, T14
 }
 
 func TestExpiryAndClock(t *testing.T) {
+	t.Parallel()
 	d := t.TempDir()
 	c := newClient(d, ClientCfg{Base: []Rule{{Kind: "site", Effect: "block", Match: "domain", Target: "base.org"}}})
 	n := nowMs()
@@ -218,6 +220,7 @@ func TestExpiryAndClock(t *testing.T) {
 }
 
 func TestTrust(t *testing.T) { // T13
+	t.Parallel()
 	r := newRig(t)
 	cfg := r.enroll(t, 1)
 	if _, err := r.c.newCode(1, ""); err == nil {
@@ -274,6 +277,7 @@ func TestTrust(t *testing.T) { // T13
 }
 
 func TestControlReleasedWithoutUI(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	_, a, _ := startSeat(t, t.TempDir(), r.enroll(t, 1))
 	eventually(t, "связь", func() bool { return r.online(1) })
@@ -294,6 +298,7 @@ func TestControlReleasedWithoutUI(t *testing.T) {
 }
 
 func TestJournalRetention(t *testing.T) {
+	t.Parallel()
 	j := &Journal{dir: t.TempDir()}
 	old := filepath.Join(j.dir, "2020-01-01.jsonl")
 	os.WriteFile(old, []byte("{}\n"), 0o600)
@@ -305,6 +310,7 @@ func TestJournalRetention(t *testing.T) {
 }
 
 func TestLocalEndpointsClosed(t *testing.T) {
+	t.Parallel()
 	c := newClient(t.TempDir(), ClientCfg{ExtID: devExtID})
 	for _, origin := range []string{"", "https://example.org", "chrome-extension://other"} {
 		q := httptest.NewRequest("POST", "http://"+extAddr+"/ask", strings.NewReader(`"a.org"`))

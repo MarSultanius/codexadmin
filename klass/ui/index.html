@@ -8,7 +8,7 @@
 <style>
 :root{color-scheme:light dark;--bg:#ece9df;--card:#fbfaf6;--ink:#1d2a26;--mute:#55615c;--line:#c9c6b8;--main:#1c5a4a;--on:#fff;--bad:#a83b19;--warn:#7a5200;--screen:#26312d}
 @media(prefers-color-scheme:dark){:root{--bg:#161d1a;--card:#202a26;--ink:#eceae0;--mute:#a9b5af;--line:#3b4843;--main:#8fd0b5;--on:#10201a;--bad:#ff9d7c;--warn:#eec36a;--screen:#0d1210}}
-*{box-sizing:border-box}
+*{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;height:100dvh;display:grid;grid-template-rows:auto 1fr auto;background:var(--bg);color:var(--ink);font:14px/1.35 "Segoe UI Variable Text","Segoe UI",sans-serif}
 h1,h2,.num,.clock{font-family:Bahnschrift,"Segoe UI Variable Display",sans-serif;margin:0}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -32,16 +32,18 @@ main{display:grid;grid-template-columns:1fr auto;min-height:0}
 .scr{flex:1;min-height:0;width:100%;padding:.5rem;background:var(--screen);color:#dfe5e1;display:grid;place-items:center;text-align:center;white-space:normal;border:0;border-radius:0;position:relative;overflow:hidden}
 .scr img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--screen)}
 .age{position:absolute;right:4px;bottom:4px;background:#000b;color:#fff;padding:0 .35rem;border-radius:4px;font-size:12px}
+main:has(aside:not([hidden])) .acts{display:grid;grid-template-columns:1fr 1fr}main:has(aside:not([hidden])) .acts button:nth-child(3){border-left:0}main:has(aside:not([hidden])) .acts button:nth-child(n+3){border-top:1px solid var(--line)}
 .info{padding:.25rem .55rem;font-size:13px}.info div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:1.35em}
 .st{font-weight:600;display:flex;gap:.35rem;align-items:center}.st svg{flex:none}
 .good{color:var(--main)}.wrn{color:var(--warn)}.err{color:var(--bad)}
 .acts{display:flex;border-top:1px solid var(--line)}.acts button{flex:1;border:0;border-radius:0;padding:.35rem .1rem;font-size:13px;background:none}.acts button+button{border-left:1px solid var(--line)}
 aside{width:340px;border-left:1px solid var(--line);background:var(--card);overflow:auto;padding:.8rem 1rem}
 aside h2{font-size:1.2rem}aside h3{margin:1rem 0 .3rem;font-size:14px}
-ul{list-style:none;margin:0;padding:0}li{display:flex;gap:.5rem;align-items:center;padding:.35rem 0;border-bottom:1px solid var(--line)}li span{flex:1;min-width:0;overflow-wrap:anywhere}
+ul{list-style:none;margin:0;padding:0}li{display:flex;flex-wrap:wrap;gap:.35rem .5rem;align-items:center;padding:.35rem 0;border-bottom:1px solid var(--line)}li span{flex:1 1 150px;overflow-wrap:anywhere}
+aside li span{flex-basis:100%}
 dialog{border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);padding:1.1rem 1.3rem;width:min(620px,calc(100vw - 32px));max-height:92dvh}
 dialog::backdrop{background:#000a}dialog h2{font-size:1.3rem;margin-bottom:.7rem}
-.f{display:grid;gap:.25rem;margin:.6rem 0}.row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}.row>label{display:flex;gap:.35rem;align-items:center}
+.f{display:grid;gap:.25rem;margin:.6rem 0}.row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}.row>label:not(.f){display:flex;gap:.35rem;align-items:center}
 .code{font:600 1.35rem Consolas,monospace;overflow-wrap:anywhere;user-select:all}
 #view{width:100vw;height:100dvh;max-width:none;max-height:none;border:0;border-radius:0;padding:0}
 #view[open]{display:grid;grid-template-rows:auto 1fr}
@@ -52,7 +54,7 @@ dialog::backdrop{background:#000a}dialog h2{font-size:1.3rem;margin-bottom:.7rem
 #toast{position:fixed;left:50%;bottom:4.2rem;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:.6rem 1rem;border-radius:8px;max-width:min(640px,calc(100vw - 32px));z-index:9;white-space:pre-line}
 #toast:empty{display:none}
 @media(max-width:900px){body{height:auto;min-height:100dvh}main{grid-template-columns:1fr}#grid{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none;grid-auto-rows:250px}aside{width:auto;border-left:0;border-top:1px solid var(--line)}footer{position:sticky;bottom:0}}
-@media(max-width:520px){#grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:520px){footer{position:static}#grid{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
 <body>
