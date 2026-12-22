@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Класс: консоль преподавателя</title>
+<meta name="description" content="Управление уроком в компьютерном классе">
+<style>
+:root{color-scheme:light dark;--bg:#ece9df;--card:#fbfaf6;--ink:#1d2a26;--mute:#55615c;--line:#c9c6b8;--main:#1c5a4a;--on:#fff;--bad:#a83b19;--warn:#7a5200;--screen:#26312d}
+@media(prefers-color-scheme:dark){:root{--bg:#161d1a;--card:#202a26;--ink:#eceae0;--mute:#a9b5af;--line:#3b4843;--main:#8fd0b5;--on:#10201a;--bad:#ff9d7c;--warn:#eec36a;--screen:#0d1210}}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:grid;grid-template-rows:auto 1fr auto;background:var(--bg);color:var(--ink);font:14px/1.35 "Segoe UI Variable Text","Segoe UI",sans-serif}
+h1,h2,.num,.clock{font-family:Bahnschrift,"Segoe UI Variable Display",sans-serif;margin:0}
+button,input,select,textarea{font:inherit;color:inherit}
+button{border:1px solid var(--line);background:var(--card);border-radius:6px;padding:.42rem .75rem;cursor:pointer;white-space:nowrap}
+button:hover:not(:disabled){border-color:var(--main)}button:disabled{opacity:.5;cursor:default}
+button.main{background:var(--main);color:var(--on);border-color:var(--main)}button.bad{color:var(--bad);border-color:currentColor}
+:focus-visible{outline:3px solid var(--main);outline-offset:2px}
+input,select,textarea{background:var(--card);border:1px solid var(--mute);border-radius:6px;padding:.4rem .55rem;width:100%}
+input[type=checkbox],input[type=radio]{width:auto;accent-color:var(--main)}
+header,footer{display:flex;align-items:center;gap:.6rem;padding:.55rem 1rem;flex-wrap:wrap}
+header{border-bottom:1px solid var(--line)}footer{border-top:1px solid var(--line);background:var(--card)}
+header h1{font-size:1.35rem}.clock{font-size:1.6rem;font-variant-numeric:tabular-nums}.grow{flex:1}.mute{color:var(--mute)}
+main{display:grid;grid-template-columns:1fr auto;min-height:0}
+#grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:.7rem;padding:.7rem 1rem;min-height:0}
+.seat{display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden;min-height:0}
+.seat.sel{outline:3px solid var(--main);outline-offset:-1px}
+.seat.hand{border-top:5px solid var(--warn)}
+.top{display:flex;align-items:center;gap:.5rem;padding:.3rem .55rem}.num{font-size:1.35rem}
+.top label{display:flex;gap:.45rem;align-items:center;cursor:pointer}
+.top b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scr{flex:1;min-height:0;width:100%;padding:.5rem;background:var(--screen);color:#dfe5e1;display:grid;place-items:center;text-align:center;white-space:normal;border:0;border-radius:0;position:relative;overflow:hidden}
+.scr img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--screen)}
+.age{position:absolute;right:4px;bottom:4px;background:#000b;color:#fff;padding:0 .35rem;border-radius:4px;font-size:12px}
+.info{padding:.25rem .55rem;font-size:13px}.info div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:1.35em}
+.st{font-weight:600;display:flex;gap:.35rem;align-items:center}.st svg{flex:none}
+.good{color:var(--main)}.wrn{color:var(--warn)}.err{color:var(--bad)}
+.acts{display:flex;border-top:1px solid var(--line)}.acts button{flex:1;border:0;border-radius:0;padding:.35rem .1rem;font-size:13px;background:none}.acts button+button{border-left:1px solid var(--line)}
+aside{width:340px;border-left:1px solid var(--line);background:var(--card);overflow:auto;padding:.8rem 1rem}
+aside h2{font-size:1.2rem}aside h3{margin:1rem 0 .3rem;font-size:14px}
+ul{list-style:none;margin:0;padding:0}li{display:flex;gap:.5rem;align-items:center;padding:.35rem 0;border-bottom:1px solid var(--line)}li span{flex:1;min-width:0;overflow-wrap:anywhere}
+dialog{border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);padding:1.1rem 1.3rem;width:min(620px,calc(100vw - 32px));max-height:92dvh}
+dialog::backdrop{background:#000a}dialog h2{font-size:1.3rem;margin-bottom:.7rem}
+.f{display:grid;gap:.25rem;margin:.6rem 0}.row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}.row>label{display:flex;gap:.35rem;align-items:center}
+.code{font:600 1.35rem Consolas,monospace;overflow-wrap:anywhere;user-select:all}
+#view{width:100vw;height:100dvh;max-width:none;max-height:none;border:0;border-radius:0;padding:0}
+#view[open]{display:grid;grid-template-rows:auto 1fr}
+#view .bar{display:flex;gap:.6rem;align-items:center;padding:.5rem 1rem;flex-wrap:wrap}
+#stage{background:var(--screen);display:grid;place-items:center;min-height:0;color:#dfe5e1;overflow:hidden}
+#stage img{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;user-select:none}
+#stage.ctl{outline:4px solid var(--warn);outline-offset:-4px;cursor:crosshair}
+#toast{position:fixed;left:50%;bottom:4.2rem;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:.6rem 1rem;border-radius:8px;max-width:min(640px,calc(100vw - 32px));z-index:9;white-space:pre-line}
+#toast:empty{display:none}
+@media(max-width:900px){body{height:auto;min-height:100dvh}main{grid-template-columns:1fr}#grid{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none;grid-auto-rows:250px}aside{width:auto;border-left:0;border-top:1px solid var(--line)}footer{position:sticky;bottom:0}}
+@media(max-width:520px){#grid{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Класс 1</h1><span id="profile" class="mute"></span><span id="clock" class="clock" role="timer"></span>
+  <strong id="ready"></strong><span class="grow"></span>
+  <span id="hbtn" class="row"></span>
+</header>
+<main><section id="grid" aria-label="Места класса"></section><aside id="panel" hidden aria-label="Панель места"></aside></main>
+<footer id="foot"></footer>
+<dialog id="dlg"></dialog>
+<dialog id="view"><div class="bar" id="vbar"></div><div id="stage" tabindex="0"></div></dialog>
+<div id="toast" role="status"></div>
+<script>
+const $ = id => document.getElementById(id), token = location.hash.slice(1);
+// h('button.main', {onclick}, 'текст') — весь чужой текст попадает только в textContent.
+function h(tag, a = {}, ...kids) {
+  const [t, ...cls] = tag.split('.'), e = document.createElement(t);
+  if (cls.length) e.className = cls.join(' ');
+  for (const [k, v] of Object.entries(a)) k in e ? e[k] = v : e.setAttribute(k, v);
+  e.append(...kids.flat().filter(x => x != null && x !== false));
+  return e;
+}
+const btn = (text, onclick, cls = '', a = {}) => h('button' + (cls && '.' + cls), { type: 'button', onclick, ...a }, text);
+const field = (label, el) => h('label.f', {}, label, el);
+const nn = n => String(n).padStart(2, '0');
+const hm = t => new Date(t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+async function api(name, body = null) {
+  const r = await fetch('/api/' + name, { method: 'POST', headers: { 'X-Klass': token }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error);
+  return j;
+}
+let tt;
+function toast(s) { $('toast').textContent = s; clearTimeout(tt); tt = setTimeout(() => $('toast').textContent = '', 7000); }
+const run = f => async (...a) => { try { await f(...a); } catch (e) { toast(e.message || 'Нет связи с программой'); } };
+
+let S = null, sel = new Set(), open = 0, tabs = null, viewing = 0, lastSent = null;
+const cards = {};
+const seat = n => S.seats[n - 1], live = n => S.lesson && seat(n).online && seat(n).state.session === 'ok';
+const appTitle = id => S.apps.find(a => a.id === id)?.title || id;
+
+// ---- команды ----
+const names = { attention: 'Заставка', attentionOff: 'Снятие заставки', message: 'Сообщение', openURL: 'Ссылка', closeApp: 'Закрытие программы', closeTab: 'Закрытие вкладки', control: 'Управление', handDown: 'Просьба' };
+async function cmd(seats, type, args = {}) {
+  const r = await api('cmd', { seats, type, args });
+  const bad = Object.entries(r).filter(([, a]) => a.status !== 'Применено');
+  if (type !== 'listTabs') {
+    // «Повторить для неуспешных» относится к последней групповой команде.
+    lastSent = bad.length ? { seats: bad.map(([n]) => +n), type, args } : null;
+    toast(`${names[type]}: применено ${seats.length - bad.length} из ${seats.length}` + bad.map(([n, a]) => `\nМесто ${nn(n)}: ${a.status.toLowerCase()}, ${a.reason}`).join(''));
+  }
+  return r;
+}
+const group = (type, args) => run(async () => { const s = [...sel]; sel.clear(); draw(); await cmd(s, type, args); draw(); })();
+
+// ---- диалоги ----
+function dialog(title, body, okText, ok, cls = 'main') {
+  const d = $('dlg');
+  const go = run(async () => { if (await ok() !== false) d.close(); });
+  d.replaceChildren(h('form', { onsubmit: e => { e.preventDefault(); go(); } }, h('h2', {}, title), ...body,
+    h('div.row', {}, okText && h('button.' + cls, { type: 'submit' }, okText), btn(okText ? 'Отмена' : 'Закрыть', () => d.close()))));
+  if (!d.open) d.showModal();
+}
+// Адрес → хост в нижнем регистре и punycode. Разбирает сам браузер.
+function parseSite(s) {
+  try { const u = new URL(/^[a-z]+:\/\//i.test(s) ? s : 'https://' + s); if (/^https?:$/.test(u.protocol)) return { host: u.hostname, path: u.pathname.replace(/\/+$/, '') }; } catch {}
+  throw new Error('Не похоже на адрес сайта: ' + s);
+}
+const lines = t => t.split(/[\s,;]+/).filter(Boolean);
+const rule = (seats, kind, effect, target, match = '', reason = '') => ({ seats, kind, effect, target, match, reason });
+
+function startDialog() {
+  const all = [1, 2, 3, 4, 5, 6, 7, 8], P = {
+    'Обычный урок': { m: 45 }, 'Практика': { m: 45, strict: true }, 'Контрольная': { m: 60, strict: true, apps: ['calc'] }, 'Объяснение': { m: 15 } };
+  const prof = h('select', {}, Object.keys(P).map(p => h('option', {}, p))), min = h('input', { type: 'number', min: 1, max: 600, required: true });
+  const mode = h('select', {}, h('option', { value: '' }, 'Свободный доступ, кроме запрещённых'), h('option', { value: '1' }, 'Только разрешённые сайты'));
+  const list = h('textarea', { rows: 3, placeholder: 'example.org' }), label = h('span');
+  const apps = S.apps.map(a => h('label', {}, h('input', { type: 'checkbox', value: a.id }), a.title));
+  const sum = h('p.mute');
+  const picked = () => apps.map(l => l.firstChild).filter(i => i.checked).map(i => i.value);
+  const upd = () => {
+    label.textContent = mode.value ? 'Разрешённые сайты с поддоменами: задание, вход, видео' : 'Запрещённые сайты с поддоменами';
+    const on = S.seats.filter(s => s.bound), off = on.filter(s => !s.online).map(s => nn(s.seat));
+    sum.textContent = `Получат: ${on.length} мест` + (off.length ? `, сейчас без связи ${off.join(', ')} (получат остаток времени при подключении)` : '') +
+      `. ${mode.value ? 'Открыто только сайтов' : 'Запрещено сайтов'}: ${lines(list.value).length}. Запрещено программ: ${picked().length}.`;
+  };
+  const preset = () => { const p = P[prof.value]; min.value = p.m; mode.value = p.strict ? '1' : ''; apps.forEach(l => l.firstChild.checked = !!p.apps?.includes(l.firstChild.value)); upd(); };
+  prof.onchange = preset; mode.onchange = list.oninput = upd; apps.forEach(l => l.onchange = upd);
+  dialog('Начать урок', [h('div.row', {}, field('Профиль', prof), field('Минут', min)), field('Сайты', mode), h('label.f', {}, label, list),
+    h('div.f', {}, 'Запретить программы', h('div.row', {}, apps)), sum], 'Начать', async () => {
+    const strict = !!mode.value, ids = picked();
+    if (strict && !lines(list.value).length) throw new Error('Добавьте хотя бы один разрешённый сайт');
+    const rules = lines(list.value).map(s => rule(all, 'site', strict ? 'allow' : 'block', parseSite(s).host, 'domain', strict ? '' : 'Запрещено на уроке'))
+      .concat(ids.map(a => rule(all, 'app', 'block', a, '', 'Запрещено на уроке')));
+    await api('start', { profile: prof.value, strict, minutes: +min.value, rules });
+    if (prof.value === 'Объяснение') setTimeout(run(() => cmd(S.seats.filter(s => s.online).map(s => s.seat), 'attention', { sec: '180', text: '' })), 1500);
+  });
+  preset();
+}
+
+function limitDialog(seats, dom = '', kind = 'site', app = 'calc') {
+  const k = h('select', {}, h('option', { value: 'site' }, 'Сайт'), h('option', { value: 'app' }, 'Программа')); k.value = kind;
+  const eff = h('select', {}, h('option', { value: 'block' }, 'Закрыть и запретить'), h('option', { value: 'allow' }, 'Разрешить'));
+  const site = h('input', { value: dom, placeholder: 'example.org' });
+  const match = h('select', {}, h('option', { value: 'domain' }, 'Домен с поддоменами'), h('option', { value: 'host' }, 'Только этот адрес'), h('option', { value: 'path' }, 'Только раздел сайта'));
+  const ap = h('select', {}, S.apps.map(a => h('option', { value: a.id }, a.title))); ap.value = app;
+  const time = h('select', {}, [5, 15, 30, 60].map(m => h('option', { value: m }, m + ' минут')), h('option', { value: 0 }, 'До конца урока')); time.value = 60;
+  const reason = h('input', { placeholder: 'Увидит ученик', maxLength: 100 }), prev = h('p.mute');
+  const f1 = field('Адрес', site), f2 = field('Область', match), f3 = field('Программа', ap);
+  const upd = () => {
+    f1.hidden = f2.hidden = k.value !== 'site'; f3.hidden = !f1.hidden;
+    let t = '';
+    if (k.value === 'site' && site.value) try {
+      const u = parseSite(site.value), H = u.host;
+      t = { domain: `Совпадут: ${H}, www.${H}. Не совпадут: my${H}`, host: `Совпадёт: ${H}. Не совпадёт: www.${H}`, path: u.path ? `Совпадёт: ${H}${u.path}. Не совпадёт: ${H}/` : 'Укажите раздел, например example.org/games' }[match.value];
+    } catch (e) { t = e.message; }
+    prev.textContent = t + (eff.value === 'block' && k.value === 'site' ? '. Несохранённая форма на странице может пропасть, браузер спросит ученика.' : '');
+  };
+  [k, eff, site, match].forEach(e => e.oninput = upd); upd(); f2.append(prev);
+  dialog(`Правило: ${seats.length === 8 ? 'весь класс' : 'места ' + seats.map(nn).join(', ')}`, [h('div.row', {}, field('Что', k), field('Действие', eff), field('Срок', time)), f1, f2, f3, field('Причина', reason)], 'Применить', async () => {
+    let r;
+    if (k.value === 'site') { const u = parseSite(site.value); r = rule(seats, 'site', eff.value, u.host + (match.value === 'path' ? u.path : ''), match.value, reason.value); }
+    else r = rule(seats, 'app', eff.value, ap.value, '', reason.value);
+    await api('rule', { ...r, minutes: +time.value });
+    sel.clear(); toast('Правило отправлено. Подтверждение каждого места видно на карточке.');
+  });
+}
+const textDialog = (title, ph, type, extra = []) => {
+  const seats = [...sel], t = h('input', { placeholder: ph, required: type !== 'attention', maxLength: 300 });
+  dialog(`${title}: ${seats.length} мест`, [field(ph, t), ...extra.map(e => e.el)], 'Отправить', async () => {
+    if (type === 'openURL' && !/^https:\/\//.test(t.value)) throw new Error('Нужна ссылка https://');
+    $('dlg').close(); sel.clear(); draw();
+    await cmd(seats, type, Object.assign({ [type === 'openURL' ? 'url' : 'text']: t.value }, ...extra.map(e => e.val())));
+  });
+};
+function attentionDialog() {
+  const s = h('select', {}, h('option', { value: 30 }, '30 секунд'), h('option', { value: 60 }, '1 минута'), h('option', { value: 180 }, '3 минуты'));
+  textDialog('Внимание', 'Текст на экране (необязательно)', 'attention', [{ el: field('Длительность', s), val: () => ({ sec: s.value }) }]);
+}
+function bindDialog(n) {
+  const v = seat(n);
+  if (v.bound) return dialog(`Место ${nn(n)}`, [h('p', {}, 'Отозвать устройство? Оно потеряет связь с консолью. Для нового подключения понадобится новый код.')], 'Отозвать', () => api('revoke', n), 'bad');
+  const alias = h('input', { placeholder: 'Например, «Окно, первый ряд»', maxLength: 40 });
+  dialog(`Подключить место ${nn(n)}`, [field('Псевдоним (необязательно)', alias)], 'Получить код', async () => {
+    const code = await api('bind', { seat: n, alias: alias.value });
+    dialog(`Код для места ${nn(n)}`, [h('p.code', {}, code), h('p.mute', {}, 'Действует 10 минут, один раз. На ноутбуке ученика администратор запускает klass install с этим кодом и номером места.')], '', () => {});
+    return false;
+  });
+}
+
+// ---- отрисовка ----
+const icon = (cls) => { // форма различает состояние без цвета
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS(s.namespaceURI, 'path');
+  s.setAttribute('width', 14); s.setAttribute('height', 14); s.setAttribute('viewBox', '0 0 14 14'); s.setAttribute('aria-hidden', true);
+  p.setAttribute('d', { good: 'M2 7.5 5.5 11 12 3', wrn: 'M7 2v6M7 11v1', err: 'M3 3l8 8M11 3l-8 8' }[cls]); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', 2.2); p.setAttribute('fill', 'none');
+  s.append(p); return s;
+};
+const level = s => s === 'Готово' ? 'good' : /неполные|заблокирован|входа/.test(s) ? 'wrn' : 'err';
+const advice = { 'Нет связи': 'Проверьте питание и Wi-Fi', 'Нет входа': 'Войдите под учебной записью', 'Не подключено': 'Место без ноутбука', 'Экран заблокирован': 'Ученик должен разблокировать Windows' };
+
+function makeCard(n) {
+  const c = cards[n] = {}, box = h('input', { type: 'checkbox', onchange: () => { box.checked ? sel.add(n) : sel.delete(n); draw(); }, ariaLabel: `Выбрать место ${nn(n)}` });
+  c.box = box; c.alias = h('b'); c.img = h('img', { alt: `Экран места ${nn(n)}`, hidden: true }); c.msg = h('span'); c.age = h('span.age', { hidden: true });
+  c.scr = h('button.scr', { type: 'button', ondblclick: () => openView(n), onkeydown: e => { if (e.key === 'Enter') openView(n); }, onclick: () => { if (open !== n) openPanel(n); }, title: 'Двойной щелчок или Enter: открыть экран' }, c.msg, c.img, c.age);
+  c.st = h('div.st'); c.what = h('div'); c.acts = h('div.acts');
+  c.el = h('article.seat', {}, h('div.top', {}, h('label', {}, box, h('span.num', {}, nn(n))), c.alias), c.scr, h('div.info', {}, c.st, c.what), c.acts);
+  c.set = {};
+  c.put = (k, v, f) => { const j = JSON.stringify(v); if (c.set[k] !== j) { c.set[k] = j; f(); } }; // не перерисовывать под курсором
+  return c.el;
+}
+function draw() {
+  if (!S) return;
+  const L = S.lesson, bound = S.seats.filter(s => s.bound), ok = S.seats.filter(s => s.status === 'Готово').length;
+  $('profile').textContent = L ? L.profile : 'Урок не идёт. Экраны закрыты.';
+  $('ready').textContent = bound.length ? `Готовы ${ok} из ${bound.length}` : '';
+  once('hbtn', !!L, () => L ? [btn('Пауза', run(() => cmd(S.seats.filter(s => s.online).map(s => s.seat), 'attention', { sec: '180', text: 'Пауза' }))),
+    btn('Снять паузу', run(() => cmd(S.seats.filter(s => s.online).map(s => s.seat), 'attentionOff'))), btn('+5 минут', run(() => api('extend', 5))),
+    btn('Завершить урок', () => dialog('Завершить урок?', [h('p', {}, 'Правила урока снимутся на всех местах. Места без связи снимут их при подключении или по сроку.')], 'Завершить', async () => {
+      await api('end'); setTimeout(() => dialog('Итог урока', [h('ul', {}, S.seats.filter(s => s.bound).map(s => h('li', {}, h('span', {}, 'Место ' + nn(s.seat)), !s.online ? 'Ожидает связи' : s.synced ? 'Правила сняты' : 'Ждём подтверждения')))], '', () => {}), 2500);
+      return true; }, 'bad'), 'bad')]
+    : [btn('Журнал CSV', run(journal)), btn('Начать урок', startDialog, 'main'), btn('Выход', run(async () => { await api('quit'); window.close(); document.body.replaceChildren(h('p', { style: 'padding:2rem' }, 'Программа закрыта.')); }))]);
+  for (const v of S.seats) {
+    const n = v.seat, c = cards[n], s = v.state || {}, on = !!live(n), adv = s.issues?.[0] || s.pending?.[0] || advice[v.status] || '';
+    c.box.checked = sel.has(n); c.box.disabled = !v.bound;
+    c.el.classList.toggle('sel', sel.has(n)); c.el.classList.toggle('hand', !!(s.hand || s.asks?.length));
+    c.alias.textContent = v.alias;
+    c.put('st', v.status, () => { const l = level(v.status); c.st.className = 'st ' + l; c.st.replaceChildren(icon(l), v.status); });
+    c.what.textContent = s.hand ? 'Просит помощь' : s.asks?.length ? 'Просит открыть ' + s.asks[0] : s.control ? (s.control === 'exclusive' ? 'Управляет учитель' : 'Совместная помощь') : adv || [s.app, s.domain].filter(Boolean).join(' · ');
+    c.what.title = adv;
+    c.msg.textContent = !L ? 'Экран закрыт' : v.online ? (on ? 'Загрузка экрана' : v.status) : (advice[v.status] || v.status);
+    if (!on) { clearImg(c); }
+    c.put('acts', [v.bound, on], () => c.acts.replaceChildren(...(v.bound && L ? [['Вкладки', () => openPanel(n)], ['Программы', () => limitDialog([n], '', 'app')], ['Помочь', () => openView(n)], ['Ограничить', () => limitDialog([n], seat(n).state?.domain)]]
+      .map(([t, f]) => btn(t, f, '', { disabled: t !== 'Ограничить' && t !== 'Программы' && !on })) : [btn(v.bound ? 'Отозвать устройство' : 'Подключить ноутбук', () => bindDialog(n))])));
+  }
+  once('foot', [!!L, [...sel], lastSent], () => {
+    const k = sel.size, b = (t, f) => btn(t, f, '', { disabled: !k || !L });
+    return [h('strong', {}, k ? `Выбрано мест: ${k}` : 'Никто не выбран'), btn('Выбрать всех', () => { bound.forEach(s => sel.add(s.seat)); draw(); }, '', { disabled: !bound.length }), btn('Снять выбор', () => { sel.clear(); draw(); }, '', { disabled: !k }),
+      h('span.grow'), lastSent && btn(`Повторить для неуспешных (${lastSent.seats.length})`, run(async () => { const l = lastSent; await cmd(l.seats, l.type, l.args); draw(); })),
+      b('Внимание', attentionDialog), b('Сообщение', () => textDialog('Сообщение', 'Текст сообщения', 'message')), b('Открыть ссылку', () => textDialog('Открыть ссылку', 'https://', 'openURL')), b('Ограничить', () => limitDialog([...sel].sort()))];
+  });
+  drawPanel();
+}
+const memo = {};
+function once(id, key, f) { const j = JSON.stringify(key); if (memo[id] !== j) { memo[id] = j; $(id).replaceChildren(...f().filter(Boolean)); } }
+function clearImg(c) { if (c.url) URL.revokeObjectURL(c.url); c.url = null; c.img.hidden = c.age.hidden = true; c.img.removeAttribute('src'); }
+
+const loadTabs = run(async n => { tabs = null; const r = (await cmd([n], 'listTabs'))[n]; if (open === n) { tabs = r.status === 'Применено' ? r.data || [] : r.reason; draw(); } });
+function openPanel(n) { open = n; tabs = null; draw(); if (live(n)) loadTabs(n); }
+function drawPanel() {
+  const p = $('panel'); p.hidden = !open; if (!open) return;
+  const n = open, v = seat(n), s = v.state || {}, rs = S.rules.filter(r => r.seats.includes(n)), on = !!live(n);
+  once('panel', [n, v.alias, v.status, s.issues, s.pending, s.asks, s.hand, rs, tabs, on], () => {
+    const target = r => r.effect === 'except' ? 'Исключение из правила' : (r.effect === 'block' ? 'Запрет: ' : 'Разрешено: ') + (r.kind === 'app' ? appTitle(r.target) : r.target);
+    const src = { seat: 'это место', group: 'группа', lesson: 'весь урок' };
+    const li = (text, sub, ...b) => h('li', {}, h('span', {}, text, sub && h('small.mute', { style: 'display:block' }, sub)), ...b);
+    return [h('div.row', {}, h('h2', {}, `Место ${nn(n)}`), h('span.grow'), btn('Закрыть', () => { open = 0; draw(); })), h('p', {}, v.alias),
+      ...[...(s.issues || []), ...(s.pending || [])].map(t => h('p.wrn', {}, t)),
+      s.hand && h('p', {}, h('strong', {}, 'Просит помощь '), btn('Помощь оказана', run(() => cmd([n], 'handDown')))),
+      s.asks?.length && h('h3', {}, 'Просит открыть'),
+      s.asks?.length && h('ul', {}, s.asks.map(x => li(x, '', btn('На 5 минут', run(async () => { await api('rule', { ...rule([n], 'site', 'allow', x, 'host'), minutes: 5 }); await cmd([n], 'handDown'); })), btn('Отказать', run(() => cmd([n], 'handDown')))))),
+      h('h3', {}, 'Правила'), rs.length ? h('ul', {}, rs.map(r => li(target(r), `${src[r.scope]}, до ${hm(r.until || S.lesson.ends)}`,
+        r.effect === 'block' && btn('Исключение 5 мин', run(() => api('rule', { ...rule([n], r.kind, 'except', r.id), minutes: 5 })), '', { title: 'Приостановить это правило только здесь' }),
+        btn('Отменить', () => r.seats.length > 1 ? dialog('Отменить правило?', [h('p', {}, `Оно действует на местах ${r.seats.map(nn).join(', ')} и снимется на всех.`)], 'Отменить правило', () => api('unrule', r.id)) : run(() => api('unrule', r.id))())))) : h('p.mute', {}, S.lesson ? 'Личных и общих запретов нет.' : 'Урок не идёт.'),
+      S.lesson?.strict && h('p.mute', {}, 'Открыты только разрешённые сайты.'),
+      on && h('h3', {}, 'Вкладки Edge '), on && btn('Обновить', () => loadTabs(n)),
+      on && (Array.isArray(tabs) ? h('ul', {}, tabs.map((t, i) => li(`${i + 1}. ${t.host}`, t.title, btn('Закрыть', run(async () => { await cmd([n], 'closeTab', { tab: String(t.id) }); loadTabs(n); })), btn('Запретить', () => limitDialog([n], t.host))))) : h('p.mute', {}, tabs || 'Запрашиваем список')),
+      on && h('h3', {}, 'Программа на экране'), on && h('p', {}, btn('Попросить закрыть из каталога', () => {
+        const ap = h('select', {}, S.apps.map(a => h('option', { value: a.id }, a.title)));
+        dialog('Попросить закрыть', [field('Программа', ap)], 'Попросить', () => { run(() => cmd([n], 'closeApp', { app: ap.value }))(); });
+      }))];
+  });
+}
+async function journal() {
+  const r = await fetch('/api/journal', { headers: { 'X-Klass': token } });
+  const a = h('a', { href: URL.createObjectURL(await r.blob()), download: 'журнал-класса.csv' }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ---- кадры ----
+async function frame(n, w) {
+  const r = await fetch(`/api/frame?seat=${n}&w=${w}`, { headers: { 'X-Klass': token } });
+  if (!r.ok) throw new Error(await r.text());
+  return URL.createObjectURL(await r.blob());
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function thumbs(n) {
+  for (const c = cards[n]; ; await sleep(1300)) {
+    if (!S || !live(n) || viewing || document.hidden) continue;
+    try { const u = await frame(n, 400); clearImg(c); c.url = u; c.img.src = u; c.img.hidden = c.age.hidden = false; c.at = Date.now(); }
+    catch { if (Date.now() - (c.at || 0) > 6000) clearImg(c); }
+  }
+}
+
+// ---- просмотр и управление ----
+let ctl = '', evs = [];
+const vimg = h('img', { alt: 'Экран ученика', draggable: false });
+function openView(n) {
+  if (!live(n)) return toast('Экран доступен только во время урока и после входа ученика');
+  viewing = n; ctl = ''; $('stage').replaceChildren('Загрузка экрана'); $('view').showModal(); vbar(); $('stage').focus();
+  (async () => {
+    let url;
+    while (viewing === n) {
+      const t = Date.now();
+      try { const u = await frame(n, 1280); if (viewing !== n) { URL.revokeObjectURL(u); break; } vimg.src = u; await vimg.decode().catch(() => {}); if (url) URL.revokeObjectURL(url); url = u; if (!vimg.isConnected) $('stage').replaceChildren(vimg); }
+      catch (e) { $('stage').replaceChildren('Экран недоступен: ' + e.message); await sleep(700); }
+      await sleep(Math.max(0, 60 - (Date.now() - t)));
+    }
+    if (url) URL.revokeObjectURL(url); vimg.removeAttribute('src');
+  })();
+}
+const setCtl = run(async mode => {
+  const n = viewing; ctl = ''; vbar(mode ? 'Подтверждаем управление' : '');
+  const r = (await api('cmd', { seats: [n], type: 'control', args: { mode } }))[n];
+  if (r.status === 'Применено') { ctl = viewing === n ? mode : ''; ctlAt = Date.now(); if (mode && viewing !== n) await api('cmd', { seats: [n], type: 'control', args: { mode: '' } }); } else toast(`${r.status}: ${r.reason}`);
+  vbar(); $('stage').focus();
+});
+let ctlAt = 0, vmemo;
+function vbar(wait = '') {
+  if (!viewing) return;
+  const st = seat(viewing).state;
+  // Состояние подтверждает место: после местного возврата ввода режим гаснет сам.
+  if (ctl && Date.now() - ctlAt > 2500 && st?.control !== ctl) { ctl = ''; toast('Управление возвращено ученику'); }
+  $('stage').classList.toggle('ctl', !!ctl);
+  const text = wait || (ctl ? `Вы управляете. Осталось ${st?.left ?? ''} с. Esc возвращает ввод` : 'Просмотр');
+  $('vtext') && ($('vtext').textContent = text);
+  const key = [viewing, ctl, wait].join(); if (vmemo === key && $('vtext')) return; vmemo = key;
+  $('vbar').replaceChildren(h('h2', {}, `Место ${nn(viewing)}`), h('strong', { id: 'vtext' }, text), h('span.grow'),
+    ...(ctl ? [btn('Продлить', () => setCtl(ctl)), btn('Вернуть управление', () => setCtl(''), 'main')] : [btn('Совместная помощь', () => setCtl('help'), '', { disabled: !!wait }), btn('Только учитель', () => setCtl('exclusive'), 'main', { disabled: !!wait })]),
+    btn('Закрыть экран', closeView));
+}
+function closeView() { if (ctl) setCtl(''); viewing = 0; ctl = ''; $('view').close(); vmemo = ''; }
+$('view').addEventListener('cancel', e => { e.preventDefault(); ctl ? setCtl('') : closeView(); });
+$('view').addEventListener('close', () => { if (viewing) closeView(); });
+function pos(e) { // координаты внутри картинки с учётом полей object-fit
+  const b = vimg.getBoundingClientRect(), k = Math.min(b.width / vimg.naturalWidth, b.height / vimg.naturalHeight), w = vimg.naturalWidth * k, H = vimg.naturalHeight * k;
+  const x = (e.clientX - b.left - (b.width - w) / 2) / w, y = (e.clientY - b.top - (b.height - H) / 2) / H;
+  return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : null;
+}
+const put = ev => { if (ev.k === 'move' && evs.at(-1)?.k === 'move') evs.pop(); evs.push(ev); };
+const st = $('stage');
+st.onpointermove = e => { const p = ctl && pos(e); if (p) put({ k: 'move', ...p }); };
+st.onpointerdown = e => { const p = ctl && pos(e); if (p) { st.setPointerCapture(e.pointerId); put({ k: 'down', b: e.button, ...p }); } };
+st.onpointerup = e => { if (ctl) put({ k: 'up', b: e.button, ...(pos(e) || { x: .5, y: .5 }) }); };
+st.oncontextmenu = e => e.preventDefault();
+st.addEventListener('wheel', e => { if (ctl) { e.preventDefault(); put({ k: 'wheel', y: -Math.sign(e.deltaY) * 120 }); } }, { passive: false });
+st.onkeydown = st.onkeyup = e => {
+  if (!ctl || e.key === 'Escape') return;
+  e.preventDefault(); const down = e.type === 'keydown';
+  if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) { if (down) put({ k: 'char', s: e.key }); }
+  else if (e.keyCode) put({ k: 'key', vk: e.keyCode, down });
+};
+(async () => { for (;; await sleep(15)) if (evs.length && viewing) { const ev = evs.splice(0, 200); await api('input', { seat: viewing, ev }).catch(() => {}); } else evs = []; })();
+
+// ---- цикл ----
+let failed = 0;
+async function poll() {
+  try { S = await api('state'); S.skew = S.now - Date.now(); failed = 0; if (!Object.keys(cards).length) S.seats.forEach(s => { $('grid').append(makeCard(s.seat)); thumbs(s.seat); }); draw(); vbar(); }
+  catch { if (++failed === 3) { S = null; Object.values(cards).forEach(clearImg); document.body.inert = true; $('ready').textContent = 'Программа не отвечает. Закройте окно и запустите её снова.'; } }
+  if (S && failed === 0) document.body.inert = false;
+}
+setInterval(() => {
+  const l = S?.lesson, s = l ? Math.max(0, Math.ceil((l.ends - Date.now() - S.skew) / 1000)) : 0;
+  $('clock').textContent = l ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '';
+  for (const c of Object.values(cards)) if (!c.age.hidden) { const a = Math.round((Date.now() - c.at) / 1000); c.age.textContent = a < 2 ? 'сейчас' : a + ' с назад'; }
+}, 500);
+poll(); setInterval(poll, 1000);
+</script>
+</body>
+</html>

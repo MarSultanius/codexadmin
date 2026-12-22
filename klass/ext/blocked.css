@@ -1,0 +1,7 @@
+body{margin:0;min-height:100vh;display:grid;align-items:center;background:#f3f1ea;color:#1d2a26;font:18px/1.5 "Segoe UI Variable Text","Segoe UI",sans-serif}
+main{max-width:34rem;padding:2rem 8vw;border-left:10px solid #b4431f}
+h1{font:600 2.2rem/1.15 Bahnschrift,"Segoe UI Variable Display",sans-serif;margin:0 0 1rem}
+#host{font-weight:600;overflow-wrap:anywhere}
+dl{display:grid;grid-template-columns:auto 1fr;gap:.3rem 1rem}dt{color:#55615c}dd{margin:0}
+button{font:inherit;padding:.6rem 1.2rem;border:0;border-radius:6px;background:#1c5a4a;color:#fff;cursor:pointer}
+button:focus-visible{outline:3px solid #b4431f;outline-offset:3px}button:disabled{background:#55615c}

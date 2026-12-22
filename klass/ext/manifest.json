@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Класс: правила урока",
+  "version": "0.1.0",
+  "description": "Применяет правила сайтов на время урока. Не читает содержимое страниц и форм.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlUA992PoVZjngbNUCBbk7BZXbMbl9CVucqcZMSr9kKmlLfHbF8LaLcWcNBH0V6FW2orXoxhW8XoGggkDTLT5g2jnw/Q4asrfvXGfXw+m00FcocC5vTCe/sl6+GD0nwCseZW767hyN9XlcNCEmf2igVQAwHGfgdWR3LLbSV0vzX1lTj+CDgDZK5/JeRPYoTgDVzJ55WreVkaBOAzyKEKbGSDqXOQEg+QYJRhOlUk4/uu4Gws2sByB1ElL2T4lMFgdqTFgz8Ufe5JdOU7uyquYGD1TqDEqefn+PL0CNhBF/vHbHt4UjKiUrka/6eknNOlyIs6kpghjlU/IREDSlUcX1QIDAQAB",
+  "permissions": [
+    "tabs",
+    "storage",
+    "alarms",
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "bg.js"
+  },
+  "incognito": "not_allowed",
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "blocked.html"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ]
+}
