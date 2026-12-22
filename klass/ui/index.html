@@ -108,10 +108,11 @@ const run = f => async (...a) => { try { await f(...a); } catch (e) { toast(e.me
 let S = null, sel = new Set(), open = 0, tabs = null, viewing = 0, lastSent = null;
 const cards = {};
 const seat = n => S.seats[n - 1], live = n => S.lesson && seat(n).online && seat(n).state.session === 'ok';
+const old = v => v.online && v.state.client !== S.version;
 const appTitle = id => S.apps.find(a => a.id === id)?.title || id;
 
 // ---- команды ----
-const names = { closeOthers: 'Посторонние вкладки', launch: 'Запуск программы', volume: 'Звук', power: 'Питание', attention: 'Заставка', attentionOff: 'Снятие заставки', message: 'Сообщение', openURL: 'Ссылка', closeApp: 'Закрытие программы', closeTab: 'Закрытие вкладки', control: 'Управление', handDown: 'Просьба' };
+const names = { poll: 'Опрос', closeOthers: 'Посторонние вкладки', launch: 'Запуск программы', volume: 'Звук', power: 'Питание', attention: 'Заставка', attentionOff: 'Снятие заставки', message: 'Сообщение', openURL: 'Ссылка', closeApp: 'Закрытие программы', closeTab: 'Закрытие вкладки', control: 'Управление', handDown: 'Просьба' };
 async function cmd(seats, type, args = {}) {
   const r = await api('cmd', { seats, type, args });
   const bad = Object.entries(r).filter(([, a]) => a.status !== 'Применено');
@@ -146,7 +147,7 @@ const opts = arr => h('select', {}, arr.map(x => Array.isArray(x) ? h('option', 
 const sel1 = (arr, v) => { const e = opts(arr); e.value = v; return e; };
 const checks = (items, on) => { const l = items.map(([v, t]) => h('label', {}, h('input', { type: 'checkbox', value: v, checked: on.includes(v) }), t)); return { el: h('div.cols', {}, l), val: () => l.map(x => x.firstChild).filter(i => i.checked).map(i => i.value) }; };
 const saveCfg = async ch => { await api('config', { ...S.cfg, ...ch }); S.cfg = { ...S.cfg, ...ch }; draw(); };
-const blankT = { name: 'Новый сценарий', minutes: 45, strict: false, netoff: false, appsonly: false, noclip: false, attention: false, allow: [], block: [], cats: [], apps: [], open: [], launch: [] };
+const blankT = { name: 'Новый сценарий', minutes: 45, strict: false, netoff: false, appsonly: false, noclip: false, nousb: false, nodown: false, noext: false, maxtabs: 0, attention: false, allow: [], block: [], cats: [], apps: [], open: [], launch: [] };
 
 // Форма сценария: одна и та же для начала урока, смены на ходу и правки в настройках.
 function templateForm(t) {
@@ -159,23 +160,25 @@ function templateForm(t) {
   const am = sel1([['', 'Запретить отмеченные'], ['1', 'Разрешить только отмеченные']], t.appsonly ? '1' : '');
   const known = S.apps.map(a => a.id), own = (t.apps || []).filter(a => !known.includes(a));
   const apps = checks(S.apps.map(a => [a.id, a.title]), t.apps || []), exe = h('input', { value: own.map(a => a.replace(/^exe:/, '')).join(', '), placeholder: 'game.exe, player.exe' });
-  const clip = h('input', { type: 'checkbox', checked: t.noclip }), att = h('input', { type: 'checkbox', checked: t.attention });
+  const clip = h('input', { type: 'checkbox', checked: t.noclip }), att = h('input', { type: 'checkbox', checked: t.attention }), box = v => h('input', { type: 'checkbox', checked: !!v });
+  const usb = box(t.nousb), down = box(t.nodown), ext = box(t.noext), tabs = h('input', { type: 'number', min: 0, max: 50, value: t.maxtabs || 0 });
   const words = v => v.value.split('\n').map(x => x.trim()).filter(Boolean);
   const site = v => lines(v.value).map(x => { const u = parseSite(x); return u.host + u.path + (u.search || ''); });
   return { el: [h('div.row', {}, field('Минут', min), field('Интернет', net)),
       h('fieldset', {}, h('legend', {}, 'Запрещённые категории сайтов'), cats.el),
       h('div.cols', {}, field('Разрешённые сайты и страницы', allow), field('Запрещённые сайты', block)),
       h('fieldset', {}, h('legend', {}, 'Программы'), am, apps.el, field('Другие программы по имени файла', exe)),
-      h('fieldset', {}, h('legend', {}, 'Дополнительно'), h('div.cols', {}, h('label', {}, clip, 'Очищать буфер обмена'), h('label', {}, att, 'Начать с заставки «Внимание»')),
+      h('fieldset', {}, h('legend', {}, 'Дополнительно'), h('div.cols', {}, h('label', {}, usb, 'Закрыть флешки'), h('label', {}, down, 'Запретить загрузку файлов'), h('label', {}, ext, 'Запретить расширения браузера'), h('label', {}, clip, 'Очищать буфер обмена'), h('label', {}, att, 'Начать с заставки «Внимание»')),
+        field('Не больше вкладок в браузере (0: без предела, нужно расширение)', tabs),
         h('div.cols', {}, field('Открыть всем страницы (https://)', links), field('Открыть программы из меню «Пуск»', launch)))],
     val: () => {
       const only = !!am.value, a = [...apps.val(), ...exe.value.split(',').map(x => x.trim().toLowerCase()).filter(Boolean).map(x => 'exe:' + x)];
       if (only && !a.length) throw new Error('Отметьте хотя бы одну разрешённую программу');
-      return { name: t.name, minutes: +min.value, strict: net.value === 'strict', netoff: net.value === 'netoff', appsonly: only, noclip: clip.checked, attention: att.checked, allow: site(allow), block: site(block), cats: cats.val(), apps: a, open: words(links), launch: words(launch) };
+      return { name: t.name, minutes: +min.value, strict: net.value === 'strict', netoff: net.value === 'netoff', appsonly: only, noclip: clip.checked, nousb: usb.checked, nodown: down.checked, noext: ext.checked, maxtabs: +tabs.value || 0, attention: att.checked, allow: site(allow), block: site(block), cats: cats.val(), apps: a, open: words(links), launch: words(launch) };
     } };
 }
 const tpl = n => S.cfg.templates.find(t => t.name === n);
-const lower = t => [t.netoff ? 'интернет закрыт' : t.strict ? 'только разрешённые сайты' : 'свободный интернет', t.cats?.length && `запрещено категорий: ${t.cats.length}`, t.appsonly ? `разрешено программ: ${t.apps.length}` : t.apps?.length && `запрещено программ: ${t.apps.length}`, t.noclip && 'буфер очищается'].filter(Boolean).join(', ');
+const lower = t => [t.netoff ? 'интернет закрыт' : t.strict ? 'только разрешённые сайты' : 'свободный интернет', t.cats?.length && `запрещено категорий: ${t.cats.length}`, t.appsonly ? `разрешено программ: ${t.apps.length}` : t.apps?.length && `запрещено программ: ${t.apps.length}`, t.noclip && 'буфер очищается', t.nousb && 'флешки закрыты', t.nodown && 'загрузки закрыты', t.noext && 'расширения закрыты', t.maxtabs && `вкладок до ${t.maxtabs}`].filter(Boolean).join(', ');
 
 // Группа, у которой урок по расписанию начинается сейчас: от 20 минут до начала до 60 после.
 function dueGroup() {
@@ -229,10 +232,10 @@ function endDialog() {
   dialog('Завершить урок?', [h('p', {}, 'Правила снимутся на всех местах. Места без связи снимут их при подключении или по сроку.'), h('div.row', {}, h('label', {}, c, 'Сначала собрать работы из папки «Сдать»')), field('Ноутбуки после урока', off)], 'Завершить', async () => {
     const s = online();
     if (c.checked && s.length) { await collect(s); for (let i = 0; i < 240 && S?.jobs?.some(j => j.state === 'идёт'); i++) await sleep(500); }
-    const errs = S.jobs.filter(j => j.state === 'ошибка').length;
+    const rep = report(), errs = S.jobs.filter(j => j.state === 'ошибка').length;
     if (errs && !confirm(`Не передано файлов: ${errs}. Всё равно завершить урок?`)) return false;
     await api('end'); if (off.value && s.length) await cmd(s, 'power', { op: off.value });
-    setTimeout(() => dialog('Итог урока', [h('ul', {}, S.seats.filter(x => x.bound).map(x => h('li', {}, h('span', {}, 'Место ' + nn(x.seat)), !x.online ? 'Ожидает связи' : x.synced ? 'Правила сняты' : 'Ждём подтверждения')))], '', () => {}), 2500);
+    setTimeout(() => dialog('Итог урока', [h('ul', {}, S.seats.filter(x => x.bound).map(x => h('li', {}, h('span', {}, 'Место ' + nn(x.seat)), !x.online ? 'Ожидает связи' : x.synced ? 'Правила сняты' : 'Ждём подтверждения'))), h('p', {}, btn('Сохранить отчёт', () => save(rep, 'отчёт-урока.csv')))], '', () => {}), 2500);
   }, 'bad');
 }
 
@@ -250,12 +253,13 @@ const act = (seats, type, args) => run(() => cmd(seats, type, args));
 const powerAsk = (seats, op, text) => () => dialog(text + '?', [h('p', {}, `Места: ${seats.map(nn).join(', ')}. ` + (['shutdown', 'restart'].includes(op) ? 'Ученики увидят предупреждение и получат минуту на сохранение. Отменить можно командой «Отменить выключение».' : ''))], text, () => cmd(seats, 'power', { op }), 'bad');
 const moreItems = seats => { const L = !!S.lesson; return [
   ['Запретить категорию сайтов', () => catDialog(seats), !L], ['Закрыть посторонние вкладки', act(seats, 'closeOthers', { keep: [...new Set(S.rules.filter(r => r.kind === 'site' && r.effect === 'allow' && r.cat !== 'Служебные узлы').map(r => r.target.split('/')[0]))].join() }), !L],
-  ['Открыть программу', () => launchDialog(seats), !L], ['Добавить время', () => extraDialog(seats), !L], '-',
+  ['Открыть программу', () => launchDialog(seats), !L], ['Добавить время', () => extraDialog(seats), !L], ['Опрос', () => pollDialog(seats), !L], '-',
   ['Выключить звук', act(seats, 'volume', { level: 'mute' }), !L], ['Громкость 30%', act(seats, 'volume', { level: '30' }), !L], ['Вернуть прежний звук', act(seats, 'volume', { level: 'restore' }), !L], '-',
   ['Включить ноутбуки', run(async () => { for (const n of seats) await api('wake', n); toast('Сигнал включения отправлен. По Wi-Fi он работает не на всех ноутбуках.'); })],
   ['Заблокировать экраны', powerAsk(seats, 'lock', 'Заблокировать экраны')], ['Усыпить', powerAsk(seats, 'sleep', 'Усыпить')], ['Перезагрузить', powerAsk(seats, 'restart', 'Перезагрузить')], ['Выключить', powerAsk(seats, 'shutdown', 'Выключить')], ['Отменить выключение', act(seats, 'power', { op: 'cancel' })]]; };
 const mainMenu = e => menu(e, [
-  ['Файлы и работы', filesDialog], ['Настройки', () => settings('Сценарии')], ['Журнал CSV', run(journal)], '-',
+  ['Файлы и работы', filesDialog], ['Опрос', () => pollDialog(sel.size ? [...sel].sort() : online()), !S.lesson || !online().length],
+  me.admin && ['Установщик для учеников', run(kitDialog), !S.kit], me.admin && S.seats.some(old) && ['Обновить ноутбуки учеников', updateSeats(S.seats.filter(old).map(v => v.seat)), !!S.lesson], ['Настройки', () => settings('Сценарии')], ['Журнал CSV', run(journal)], '-',
   ...[['', 'Плитка 4 × 2'], ['c3', 'Плитка 3 × 3'], ['c2', 'Крупно, 2 в ряд']].map(([v, t]) => [t, () => { store('grid', v); draw(); }]),
   [store('only') ? 'Показать все места' : 'Только места, где нужно внимание', () => { store('only', store('only') ? '' : '1'); draw(); }],
   [store('mute') ? 'Включить звук уведомлений' : 'Выключить звук уведомлений', () => store('mute', store('mute') ? '' : '1')], '-',
@@ -275,20 +279,56 @@ function extraDialog(seats) {
   const m = sel1([[5, '5 минут'], [10, '10 минут'], [15, '15 минут'], [30, '30 минут']], 10);
   dialog('Дополнительное время', [h('p.mute', {}, 'Только для мест: ' + seats.map(nn).join(', ')), field('Добавить', m)], 'Добавить', async () => { for (const n of seats) await api('extra', { seat: n, minutes: +m.value }); });
 }
-function demoDialog(seats, src = 0) {
-  const from = sel1([[0, 'Мой экран'], ...S.seats.filter(s => live(s.seat)).map(s => [s.seat, `Работа места ${nn(s.seat)}`])], src), full = sel1([['', 'В окне: можно повторять за показом'], ['1', 'На весь экран']], '');
-  dialog('Показать экран', [h('p.mute', {}, `Увидят места: ${seats.map(nn).join(', ')}. Закройте на своём экране журнал, пароли и личные данные. Работу ученика можно показать только с его согласия.`), field('Что показать', from), field('Как', full)], 'Начать показ', () => api('demo', { src: +from.value, seats, full: !!full.value }));
+async function demoDialog(seats, src = 0) {
+  const q = await api('sources').catch(() => ({ wins: [], mons: 1 })), from = h('select', {}), opt = ([v, t]) => h('option', { value: v }, t), many = q.mons > 1;
+  from.append(...[...Array(q.mons)].map((_, i) => opt([`m${i}`, many ? `Мой экран, монитор ${i + 1}` : 'Мой экран'])),
+    q.wins.length ? h('optgroup', { label: 'Одно моё окно' }, q.wins.map(w => opt([`w${w.id}`, w.title.slice(0, 80)]))) : '',
+    S.seats.some(s => live(s.seat)) ? h('optgroup', { label: 'Работа ученика' }, S.seats.filter(s => live(s.seat)).map(s => opt([`s${s.seat}`, `Место ${nn(s.seat)}`]))) : '');
+  from.value = src ? `s${src}` : 'm0';
+  const snd = h('input', { type: 'checkbox' }), sndl = h('div.row', {}, h('label', {}, snd, 'Передавать звук моего ноутбука')), tip = h('p.mute', {}, 'На вашем экране появится панель: указка, перо, стрелка, рамка, доска, лупа и пауза. Правая кнопка мыши возвращает обычный курсор.');
+  from.onchange = () => { sndl.hidden = tip.hidden = from.value[0] === 's'; }; from.onchange();
+  const full = sel1([['', 'В окне: можно повторять за показом'], ['1', 'На весь экран']], '');
+  dialog('Показать экран', [h('p.mute', {}, `Увидят места: ${seats.map(nn).join(', ')}. Закройте на своём экране журнал, пароли и личные данные. Работу ученика можно показать только с его согласия.`), field('Что показать', from), field('Как', full), sndl, tip], 'Начать показ', () => { const k = from.value[0], v = +from.value.slice(1); return api('demo', { src: k === 's' ? v : 0, win: k === 'w' ? v : 0, mon: k === 'm' ? v : 0, sound: k !== 's' && snd.checked, seats, full: !!full.value }); });
+}
+function pollDialog(seats) {
+  const q = h('input', { required: true, maxLength: 200, placeholder: 'Например, всё понятно?' }), o = h('textarea', { rows: 4, value: 'Да\nЧастично\nНет' });
+  dialog('Опрос', [h('p.mute', {}, `Места: ${seats.map(nn).join(', ')}. Вопрос появится поверх окон, ответ виден только вам.`), field('Вопрос', q), field('Варианты, от 2 до 6, по одному в строке', o)], 'Спросить', async () => {
+    const r = await api('poll', { q: q.value, opts: o.value.split('\n').map(x => x.trim()).filter(Boolean), seats }), bad = Object.entries(r).filter(([, a]) => a.status !== 'Применено');
+    if (bad.length) toast('Вопрос не дошёл: ' + bad.map(([n, a]) => `место ${nn(n)}, ${a.reason}`).join('; '));
+    await poll(); pollResult(); return false;
+  });
+}
+function pollResult() {
+  const box = h('div'); let key = '';
+  const upd = () => { const p = S?.poll, k = JSON.stringify(p); if (k === key) return; key = k;
+    if (!p) return box.replaceChildren(h('p.mute', {}, 'Опрос закончен.'));
+    const by = p.opts.map((_, i) => p.seats.filter(n => p.votes[n] === i + 1)), wait = p.seats.filter(n => !p.votes[n]);
+    box.replaceChildren(h('p.big', {}, p.q), h('ul', {}, p.opts.map((t, i) => h('li', {}, h('span', {}, t, h('progress', { max: p.seats.length, value: by[i].length }), h('small.mute', { style: 'display:block' }, by[i].length ? 'Места: ' + by[i].map(nn).join(', ') : 'Нет ответов')), h('strong', {}, `${by[i].length} из ${p.seats.length}`)))), h('p.mute', {}, wait.length ? 'Ждём места: ' + wait.map(nn).join(', ') : 'Ответили все.')); };
+  dialog('Ответы', [box, h('div.row', {}, btn('Закончить опрос', run(async () => { await api('polloff'); $('dlg').close(); }), 'bad'))], '', () => {});
+  upd(); const t = setInterval(() => $('dlg').open && box.isConnected ? upd() : clearInterval(t), 400);
+}
+async function kitDialog() {
+  const r = await api('kit');
+  dialog('Установщик для учеников', [h('p', {}, 'Папка «Класс для учеников» лежит на рабочем столе. Скопируйте её на флешку.'),
+    h('ol', {}, ...['Не закрывайте эту программу: ноутбук ученика найдёт её в сети.', 'На ноутбуке ученика откройте KlassStudent.exe из этой папки и нажмите «Да» на вопрос Windows.', 'Всё остальное программа сделает сама и покажет номер места.'].map(t => h('li', { style: 'display:list-item' }, t))),
+    h('p.mute', {}, 'Код класса для ввода вручную. Действует 2 часа на все свободные места. Не выкладывайте папку в интернет.'), h('p.code', {}, r.code)], '', () => {});
+}
+function updateSeats(seats) { return run(async () => { await api('update', seats); filesDialog(); }); }
+function report() { // таблица урока для журнала или CRM
+  const L = S.lesson, q = x => `"${String(x ?? '').replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`, day = new Date().toLocaleDateString('ru');
+  const rows = [['Дата', 'Группа', 'Урок', 'Место', 'Ученик', 'Присутствие', 'Работа собрана'], ...S.seats.filter(v => v.bound).map(v => [day, S.cfg.active, L.profile, nn(v.seat), v.name, v.absent ? 'нет' : v.online ? 'да' : 'нет связи', S.jobs.some(j => j.seat === v.seat && j.name === 'Сбор работ' && j.state === 'готово' && !j.note) ? 'да' : 'нет'])];
+  return new Blob(['\ufeff' + rows.map(r => r.map(q).join(';')).join('\r\n')], { type: 'text/csv' });
 }
 async function collect(s) { const r = await api('collect', s); toast('Работы собираются в папку ' + r.dir); }
 function filesDialog() {
-  const seats = sel.size ? [...sel] : online(), f = h('input', { type: 'file', multiple: true }), list = h('ul');
+  const seats = sel.size ? [...sel] : online(), f = h('input', { type: 'file', multiple: true }), dir = h('input', { type: 'file', webkitdirectory: true }), list = h('ul');
   const upd = () => list.replaceChildren(...(S?.jobs || []).slice(-16).reverse().map(j => h('li', {}, h('span', {}, `Место ${nn(j.seat)}: ${j.name}`, j.state === 'идёт' ? h('progress', { max: j.total || 1, value: j.done }) : h('small.' + (j.state === 'готово' ? 'good' : 'err'), { style: 'display:block' }, `${j.state}${j.note ? ': ' + j.note : ''}`)))));
   dialog('Файлы и работы', [h('p', {}, `Места: ${seats.map(nn).join(', ') || 'нет ноутбуков на связи'}. Задания появятся на рабочем столе в папке «Класс\\Задания». Ученик кладёт готовое в «Класс\\Сдать».`),
-    field('Раздать файлы (до 100 МБ каждый)', f), h('div.row', {}, btn('Собрать работы', run(() => collect(seats)), '', { disabled: !S.lesson || !seats.length }), btn('Открыть папку с работами', run(() => api('openworks')))), list], 'Раздать', async () => {
+    field('Раздать файлы (до 100 МБ каждый)', f), field('Или папку целиком', dir), h('div.row', {}, btn('Собрать работы', run(() => collect(seats)), '', { disabled: !S.lesson || !seats.length }), btn('Открыть папку с работами', run(() => api('openworks')))), list], 'Раздать', async () => {
     if (!S.lesson) throw new Error('Файлы передаются только во время урока');
-    if (!f.files.length || !seats.length) throw new Error(seats.length ? 'Выберите файлы' : 'Нет ноутбуков на связи');
-    for (const x of f.files) { const q = await fetch('/api/upload?' + new URLSearchParams({ name: x.name, seats: seats.join() }), { method: 'POST', headers: { 'X-Klass': token }, body: x }); if (!q.ok) throw new Error(x.name + ': ' + (await q.json()).error); }
-    f.value = ''; return false;
+    const all = [...f.files, ...dir.files]; if (!all.length || !seats.length) throw new Error(seats.length ? 'Выберите файлы' : 'Нет ноутбуков на связи');
+    for (const x of all) { const q = await fetch('/api/upload?' + new URLSearchParams({ name: x.webkitRelativePath || x.name, seats: seats.join() }), { method: 'POST', headers: { 'X-Klass': token }, body: x }); if (!q.ok) throw new Error(x.name + ': ' + (await q.json()).error); }
+    f.value = dir.value = ''; return false;
   });
   upd(); const t = setInterval(() => $('dlg').open && list.isConnected ? upd() : clearInterval(t), 500);
 }
@@ -326,7 +366,8 @@ function settings(tab) {
   const editG = g => {
     const n = h('input', { value: g.name, required: true, maxLength: 60 }), t = sel1([['', 'Не задан'], ...C.templates.map(x => x.name)], g.template), tm = h('input', { type: 'time', value: g.time });
     const days = checks(['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].map((d, i) => [String(i + 1), d]), (g.days || []).map(String)), st = ALL.map(i => h('input', { value: g.students?.[i] || '', maxLength: 40 }));
-    dialog('Группа', [field('Название', n), h('fieldset', {}, h('legend', {}, 'Кто где сидит'), h('div.cols', {}, st.map((x, i) => field('Место ' + nn(i + 1), x)))), h('fieldset', {}, h('legend', {}, 'Расписание'), days.el), h('div.row', {}, field('Начало', tm), field('Сценарий', t))], 'Сохранить',
+    const many = h('textarea', { rows: 2, placeholder: 'Вставьте список учеников, по одному в строке', oninput: () => { const a = many.value.split('\n').map(x => x.split(/[\t;]/)[0].trim()).filter(Boolean); st.forEach((x, i) => x.value = (a[i] || '').slice(0, 40)); } });
+    dialog('Группа', [field('Название', n), h('fieldset', {}, h('legend', {}, 'Кто где сидит'), field('Список из таблицы или CRM, места по порядку', many), h('div.cols', {}, st.map((x, i) => field('Место ' + nn(i + 1), x)))), h('fieldset', {}, h('legend', {}, 'Расписание'), days.el), h('div.row', {}, field('Начало', tm), field('Сценарий', t))], 'Сохранить',
       () => put('groups', g.name, { name: n.value.trim(), template: t.value, time: tm.value, days: days.val().map(Number), students: Object.fromEntries(st.map((x, i) => [i + 1, x.value.trim()]).filter(x => x[1])) })); $('dlg').classList.add('wide');
   };
   const body = h('div');
@@ -392,7 +433,7 @@ function bindDialog(n) {
   const alias = h('input', { placeholder: 'Например, «Окно, первый ряд»', maxLength: 40 });
   dialog(`Подключить место ${nn(n)}`, [field('Псевдоним (необязательно)', alias)], 'Получить код', async () => {
     const code = await api('bind', { seat: n, alias: alias.value });
-    dialog(`Код для места ${nn(n)}`, [h('p.code', {}, code), h('p.mute', {}, 'Действует 10 минут, один раз. На ноутбуке ученика откройте KlassStudent.exe и введите этот код и номер места ' + nn(n) + '.')], '', () => {});
+    dialog(`Код для места ${nn(n)}`, [h('p.code', {}, code), h('p.mute', {}, 'Действует 10 минут, один раз. На ноутбуке ученика откройте KlassStudent.exe и введите этот код. Чтобы не вводить код вообще, возьмите «Меню» → «Установщик для учеников».')], '', () => {});
     return false;
   });
 }
@@ -440,7 +481,7 @@ function draw() {
   $('profile').textContent = L ? [S.cfg.active, L.break ? 'Перемена' : L.profile].filter(Boolean).join(', ') : due ? `По расписанию: ${due.name} в ${due.time}` : 'Урок не идёт. Экраны закрыты.';
   $('ready').textContent = bound.length ? `Готовы ${ok} из ${bound.length}` : '';
   const fresh = news.filter(x => x.fresh).length, evb = h('button', { type: 'button', onclick: () => { open = open === -1 ? 0 : -1; news.forEach(x => x.fresh = false); draw(); } }, 'События', fresh > 0 && h('span.dot', {}, fresh));
-  once('hbtn', [!!L, L?.break, S.undo, S.demo, fresh], () => [evb, ...(L ? [S.demo && btn(S.demo.pause ? 'Продолжить показ' : 'Пауза показа', run(() => api('demopause', !S.demo.pause))), S.demo && btn('Остановить показ', run(() => api('demooff')), 'main'),
+  once('hbtn', [!!L, L?.break, S.undo, S.demo, S.poll?.id, fresh], () => [evb, ...(L ? [S.demo && btn(S.demo.pause ? 'Продолжить показ' : 'Пауза показа', run(() => api('demopause', !S.demo.pause))), S.poll && btn('Ответы', pollResult), S.demo && btn('Остановить показ', run(() => api('demooff')), 'main'),
     btn('Сценарий', scenarioDialog), btn(L.break ? 'Конец перемены' : 'Перемена', run(() => api('break', !L.break)), L.break ? 'main' : ''),
     btn('Время', e => menu(e, [5, 10, 15].map(m => [`Продлить урок на ${m} минут`, run(() => api('extend', m))]))), btn('Отменить', run(async () => { await api('undo'); toast('Последнее изменение правил отменено'); }), '', { disabled: !S.undo, title: 'Отменить последнее изменение правил' }),
     btn('Завершить урок', endDialog, 'bad')] : [btn('Подготовить класс', prepareDialog, 'main')]), btn('Меню', mainMenu)]);
@@ -508,7 +549,7 @@ function drawPanel() {
         r.effect === 'block' && btn('Исключение 5 мин', run(() => api('rule', { ...rule([n], r.kind, 'except', r.id), minutes: 5 })), '', { title: 'Приостановить это правило только здесь' }), btn('Отменить', drop(r.id, r.seats)))),
         [...cats].map(([k, rs]) => li(k.replace(/, места.*/, ''), `правил: ${rs.length}, до ${hm(rs[0].until || S.lesson.ends)}`, btn('Отменить', drop('cat:' + k, rs[0].seats))))) : h('p.mute', {}, S.lesson ? 'Личных и общих запретов нет.' : 'Урок не идёт.'),
       S.lesson?.strict && h('p.mute', {}, 'Открыты только разрешённые сайты.'),
-      v.online && h('h3', {}, 'Ноутбук'), v.online && h('p.mute', {}, tech),
+      v.online && h('h3', {}, 'Ноутбук'), v.online && h('p.mute', {}, tech), old(v) && me.admin && S.kit && h('p', {}, btn('Обновить программу', updateSeats([n]), 'main', { disabled: !!S.lesson })),
       h('p', {}, btn(v.absent ? 'Вернуть в урок' : 'Сегодня отсутствует', run(() => saveCfg({ absent: v.absent ? S.cfg.absent.filter(x => x !== n) : [...(S.cfg.absent || []), n] }))), ' ', me.admin && !S.lesson && btn('Отозвать устройство', () => bindDialog(n), 'bad'))];
   });
 }

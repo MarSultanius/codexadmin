@@ -22,6 +22,10 @@ type Template struct {
 	NetOff    bool     `json:"netoff"`
 	AppsOnly  bool     `json:"appsonly"`
 	NoClip    bool     `json:"noclip"`
+	NoUSB     bool     `json:"nousb"`
+	NoDown    bool     `json:"nodown"`
+	NoExt     bool     `json:"noext"`
+	MaxTabs   int      `json:"maxtabs"`
 	Attention bool     `json:"attention"`
 	Allow     []string `json:"allow"` // сайты, открытые в строгом режиме и поверх категорий
 	Block     []string `json:"block"`
@@ -65,8 +69,8 @@ func defaultConfig() Config {
 			{Name: "Практика", Minutes: 45, Cats: append([]string{"Мессенджеры", "Видео"}, fun...), Apps: append([]string{"discord", "telegram", "whatsapp"}, games...)},
 			{Name: "Программирование", Minutes: 60, Cats: append([]string{"Мессенджеры", "Видео"}, fun...), Apps: append([]string{"discord", "telegram", "whatsapp"}, games...), Launch: []string{"Visual Studio Code"}},
 			{Name: "Математика", Minutes: 45, Cats: append([]string{"Калькуляторы", "Решебники", "Искусственный интеллект", "Мессенджеры", "Видео"}, fun...), Apps: append([]string{"calc", "excel"}, games...)},
-			{Name: "Контрольная", Minutes: 60, Strict: true, Cats: hard, Apps: append([]string{"calc", "excel", "cmd", "discord", "telegram", "whatsapp"}, games...)},
-			{Name: "Экзамен", Minutes: 60, Strict: true, AppsOnly: true, NoClip: true, Apps: []string{"edge", "chrome", "firefox", "yandex"}},
+			{Name: "Контрольная", Minutes: 60, Strict: true, NoUSB: true, NoDown: true, NoExt: true, Cats: hard, Apps: append([]string{"calc", "excel", "cmd", "discord", "telegram", "whatsapp"}, games...)},
+			{Name: "Экзамен", Minutes: 60, Strict: true, AppsOnly: true, NoClip: true, NoUSB: true, NoDown: true, NoExt: true, Apps: []string{"edge", "chrome", "firefox", "yandex"}},
 			{Name: "Работа в группах", Minutes: 45, Cats: fun, Apps: games},
 		},
 		Cats: []Category{
@@ -225,6 +229,9 @@ func (c *Config) validate() error {
 		}
 		if t.Minutes < 1 || t.Minutes > 600 {
 			return fmt.Errorf("«%s»: длительность от 1 до 600 минут", t.Name)
+		}
+		if t.MaxTabs < 0 || t.MaxTabs > 50 {
+			return fmt.Errorf("«%s»: вкладок от 1 до 50", t.Name)
 		}
 		if _, err := c.rules(t); err != nil {
 			return fmt.Errorf("«%s»: %w", t.Name, err)

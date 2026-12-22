@@ -143,7 +143,7 @@ func enroll(addr, code string, seat int) (*ClientCfg, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ClientCfg{Server: addr, Seat: seat, CA: ca, Cert: m.Enroll.Cert, Key: kb}, nil
+	return &ClientCfg{Server: addr, Seat: m.Enroll.Seat, CA: ca, Cert: m.Enroll.Cert, Key: kb}, nil
 }
 
 // protect/unprotect — DPAPI. machine=true для службы, иначе ключ учётной записи.

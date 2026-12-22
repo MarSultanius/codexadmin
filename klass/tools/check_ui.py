@@ -6,7 +6,7 @@ root = pathlib.Path(__file__).parent.parent
 out = pathlib.Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)
 now = int(time.time() * 1000)
 tech = dict(battery=78, plugged=True, wifi=82, disk=61, ram=48, cpu=12, windows="Windows 10 Pro 22H2", name="PC", mac="")
-state = dict(client="0.2", ver=1, session="ok", issues=[], pending=[], notes=[], app="Code", domain="example.org", control="", left=0, need="", asks=[], events=[], sites=["example.org", "docs.example.org"], blocked=["cdn.example.net"], tech=tech, vol=40, muted=False, mons=2, tabs=2)
+state = dict(client="0.3", ver=1, session="ok", issues=[], pending=[], notes=[], app="Code", domain="example.org", control="", left=0, need="", asks=[], events=[], sites=["example.org", "docs.example.org"], blocked=["cdn.example.net"], tech=tech, vol=40, muted=False, mons=2, tabs=2)
 def seat(n, status="Готово", online=True, alias="", bound=True, **s):
     return dict(seat=n, alias=alias, bound=bound, online=online, synced=True, status=status, rtt=14, needAt=now - 60000, extra=10 if n == 2 else 0, name="Ученик %d" % n if online else "", absent=False, state={**state, **s} if online else None)
 seats = [seat(1, alias="Окно, первый ряд"), seat(2), seat(3, need="Нужна помощь", asks=["video.example.net"]),
@@ -18,7 +18,7 @@ data = dict(now=now, user="t", lesson=dict(id="l", profile="Контрольна
             cfg=dict(templates=[dict(name=x, minutes=45, strict=x == "Контрольная", netoff=False, appsonly=False, noclip=False, attention=False, allow=[], block=[], cats=["Игры"], apps=["steam"], open=[], launch=[]) for x in ("Свободный урок", "Практика", "Контрольная")],
               cats=[dict(name=x, sites=["example.org", "a.example.org"]) for x in ("Игры", "Социальные сети", "Искусственный интеллект", "Калькуляторы")], groups=[dict(name="Группа А", students={"1": "Ученик 1"}, template="Практика", days=[1, 3], time="10:00")],
               phrases=["Вернись к заданию", "Сохрани свою работу"], active="Группа А", absent=[], order=list(range(1, 9))),
-            undo=True, demo=None, jobs=[dict(id="1", seat=1, name="Проект/main.py", done=4, total=10, state="идёт", note=""), dict(id="2", seat=2, name="Задание.docx", done=1, total=1, state="готово", note="")],
+            undo=True, demo=None, version="0.3", kit=True, poll=dict(id="p", q="Всё понятно в задании 4?", opts=["Да", "Частично", "Нет"], seats=[1, 2, 3, 5], votes={"1": 1, "2": 3, "3": 1}), jobs=[dict(id="1", seat=1, name="Проект/main.py", done=4, total=10, state="идёт", note=""), dict(id="2", seat=2, name="Задание.docx", done=1, total=1, state="готово", note="")],
             apps=[dict(id="calc", title="Калькулятор"), dict(id="chrome", title="Google Chrome", browser=True), dict(id="steam", title="Steam")])
 idle = data | dict(lesson=None, rules=[], seats=[seat(1), *(seat(n, "Не подключено", False, bound=False) for n in range(2, 9))])
 tabs = [dict(id=1, host="example.org", title="Задание 4. Циклы", active=True), dict(id=2, host="games.example.org", title="Игры онлайн", active=False)]
@@ -50,7 +50,10 @@ with sync_playwright() as p:
             if "/cmd" in u:
                 q = r.request.post_data_json
                 return r.fulfill(json={str(n): dict(id="", status="Применено", data=tabs if q["type"] == "listTabs" else procs if q["type"] == "listApps" else None) for n in q["seats"]})
-            if "/session" in u: return r.fulfill(json=dict(setup=setup, version="0.2") if setup is not None else dict(user="Преподаватель", admin=True, setup=False))
+            if "/session" in u: return r.fulfill(json=dict(setup=setup, version="0.3") if setup is not None else dict(user="Преподаватель", admin=True, setup=False))
+            if "/sources" in u: return r.fulfill(json=dict(wins=[dict(id=1, title="Урок 4. Циклы.pptx: очень длинное название презентации для проверки списка"), dict(id=2, title="Visual Studio Code")], mons=2))
+            if "/kit" in u: return r.fulfill(json=dict(dir="C:/x", code="ABCD-EFGH-JKLM-NPQR-STUV-WXYZ"))
+            if "/api/poll" in u: return r.fulfill(json={})
             if "/users" in u: return r.fulfill(json=[dict(name="Преподаватель", admin=True), dict(name="Второй", admin=False)])
             r.fulfill(json={})
         pg.route("**/api/**", api)
@@ -83,6 +86,12 @@ with sync_playwright() as p:
     shot("375-вход", 375, 812, setup=False)
     shot("1366-выбраны", 1366, 768, act=pick)
     shot("1366-показ", 1366, 768, act=lambda pg: (pick(pg), pg.get_by_role("button", name="Показать экран").click()))
+    shot("1366-установщик", 1366, 768, act=menu("Установщик для учеников"))
+    shot("1366-опрос", 1366, 768, act=lambda pg: (menu("Опрос")(pg), pg.get_by_label("Вопрос").fill("Всё понятно?")))
+    shot("1366-ответы-тёмная", 1366, 768, act=lambda pg: pg.get_by_role("button", name="Ответы").click(), scheme="dark")
+    shot("1440-обновление", 1440, 900, d=idle | dict(seats=[seat(1, client="0.2", tech=tech), *idle["seats"][1:]]), act=lambda pg: pg.get_by_role("button", name="Меню").click())
+    shot("375-сценарий", 375, 812, act=lambda pg: (pg.get_by_role("button", name="Сценарий").click(), pg.get_by_text("Закрыть флешки").scroll_into_view_if_needed()))
+    shot("375-ответы", 375, 812, act=lambda pg: pg.get_by_role("button", name="Ответы").click())
     shot("375-урок", 375, 812)
     shot("375-панель", 375, 812, act=lambda pg: (panel(pg), pg.locator("#panel").scroll_into_view_if_needed()))
     b.close()

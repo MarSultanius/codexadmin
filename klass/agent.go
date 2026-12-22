@@ -60,6 +60,7 @@ const (
 	wmBlock     = 0x8000 + 1
 	wmOverlay   = 0x8000 + 2
 	wmDemo      = 0x8000 + 3
+	wmPoll      = 0x8000 + 4
 )
 
 type rect struct{ L, T, R, B int32 }
@@ -88,6 +89,10 @@ type agentProc struct {
 	lastPing        time.Time
 	down            map[string]Input // что учитель держит нажатым
 	bar, over, show uintptr
+	ask             uintptr // окно опроса
+	poll            pollView
+	snd             player
+	usb             []string
 	hooks           [2]uintptr
 	scale           int
 	blocking        atomic.Bool
@@ -137,6 +142,11 @@ func locked() bool {
 	return !strings.EqualFold(windows.UTF16ToString(b), "Default")
 }
 
+// say показывает сообщение на полоске урока. Под a.mu.
+func (a *agentProc) say(text string, sec int) {
+	a.note, a.noteUntil = text, time.Now().Add(time.Duration(sec)*time.Second)
+}
+
 func (a *agentProc) barVisible() bool { return call(u32, "IsWindowVisible", a.bar) != 0 }
 
 func (a *agentProc) handle(m Msg) {
@@ -161,7 +171,8 @@ func (a *agentProc) handle(m Msg) {
 				a.release()
 				a.attention("", 0)
 				a.demoOff()
-				a.need, a.site = "", ""
+				a.need, a.site, a.poll = "", "", pollView{}
+				a.hidePoll()
 				if a.volSaved {
 					a.volSaved = false
 					go setVolume(a.volOld[0], a.volOld[1] == 1)
@@ -169,7 +180,11 @@ func (a *agentProc) handle(m Msg) {
 			}
 		}
 	case "note":
-		a.note, a.noteUntil = m.Text, time.Now().Add(6*time.Second)
+		a.say(m.Text, 6)
+	case "snd":
+		if a.demoMode != "" {
+			go a.snd.push(m.Width, m.Data)
+		}
 	case "blocked":
 		a.site = m.Text
 	case "demo":
@@ -227,6 +242,10 @@ func (a *agentProc) exec(c Cmd) Ack {
 		}
 	case "filePut", "fileList", "fileGet":
 		return agentFile(c)
+	case "poll":
+		return a.showPoll(c.Args)
+	case "pollOff":
+		a.hidePoll()
 	case "volume":
 		return a.volume(c.Args["level"])
 	case "launch":
@@ -288,7 +307,7 @@ func (a *agentProc) takeControl(mode string) Ack {
 		return rej("сначала уберите заставку «Внимание»")
 	case mode == "exclusive" && metric(95) > 0: // SM_MAXIMUMTOUCHES
 		a.mu.Unlock()
-		return rej("есть сенсорный экран: его блокировка не гарантируется. Доступна совместная помощь")
+		return rej("сенсорный экран не выключился. Доступна совместная помощь")
 	case a.control == mode: // продление
 		a.ctlUntil = time.Now().Add(controlTime)
 		a.mu.Unlock()
@@ -376,6 +395,20 @@ func (a *agentProc) probe() bool {
 
 // watch — местный возврат ввода, не зависящий от сети.
 func (a *agentProc) watch() {
+	go func() { // опрос флешки бывает долгим и не должен задерживать возврат ввода
+		for ; ; time.Sleep(2 * time.Second) {
+			a.mu.Lock()
+			on := a.ui.NoUSB
+			a.mu.Unlock()
+			var d []string
+			if on {
+				d = openDrives()
+			}
+			a.mu.Lock()
+			a.usb = d
+			a.mu.Unlock()
+		}
+	}()
 	for i := 0; ; i++ {
 		time.Sleep(250 * time.Millisecond)
 		lock := locked()
@@ -399,7 +432,10 @@ func (a *agentProc) watch() {
 			a.attention("", 0)
 		}
 		if i%2 == 0 {
-			s := &AgentInfo{Locked: lock, Bar: a.barVisible(), Control: a.control, Need: a.need, Mons: len(monitors()), Proxy: a.syncProxy(i), Vol: -1}
+			s := &AgentInfo{Locked: lock, Bar: a.barVisible(), Control: a.control, Need: a.need, Mons: len(monitors()), Proxy: a.syncProxy(i), Vol: -1, USB: a.usb, Touch: metric(95) > 0, Vote: a.poll.vote}
+			if a.poll.vote > 0 {
+				s.Poll = a.poll.id
+			}
 			if i%8 == 0 || a.volCache[0] == 0 {
 				if v, m, err := getVolume(); err == nil {
 					a.volCache = [3]int{1, v, 0}
@@ -563,39 +599,20 @@ func (a *agentProc) letUp(vk int) bool {
 
 func (a *agentProc) gui(ready chan struct{}) {
 	runtime.LockOSThread()
-	inst := call(k32, "GetModuleHandleW", 0)
-	name := u16("KlassAgent")
-	wc := struct {
-		Size, Style              uint32
-		Proc                     uintptr
-		Extra, WndExtra          int32
-		Inst, Icon, Cursor, Back uintptr
-		Menu, Class, IconSm      uintptr
-	}{Proc: windows.NewCallback(wndProc), Inst: inst, Class: name, Cursor: call(u32, "LoadCursorW", 0, 32512)}
-	wc.Size = uint32(unsafe.Sizeof(wc))
-	call(u32, "RegisterClassExW", uintptr(unsafe.Pointer(&wc)))
-	if a.scale = int(call(u32, "GetDpiForSystem")); a.scale == 0 {
-		dc := call(u32, "GetDC", 0)
-		a.scale = int(call(g32, "GetDeviceCaps", dc, 88))
-		call(u32, "ReleaseDC", 0, dc)
-	}
+	inst, name := call(k32, "GetModuleHandleW", 0), u16("KlassAgent")
+	registerClass(name, windows.NewCallback(wndProc))
+	a.scale = screenDPI()
 	const ex = 0x8 | 0x80 | 0x08000000 // TOPMOST | TOOLWINDOW | NOACTIVATE
 	mk := func(title string) uintptr {
 		return call(u32, "CreateWindowExW", ex, name, u16(title), 0x80000000, 0, 0, 10, 10, 0, 0, inst, 0)
 	}
 	a.bar, a.over, a.show = mk("Класс: статус урока"), mk("Внимание на преподавателя"), mk("Экран преподавателя")
+	a.ask = mk("Вопрос преподавателя")
 	a.place()
 	call(u32, "ShowWindow", a.bar, 8)
 	close(ready)
 	mouseCB, keyCB := windows.NewCallback(mouseHook), windows.NewCallback(keyHook)
-	var m struct {
-		Hwnd    uintptr
-		Msg     uint32
-		W, L    uintptr
-		Time    uint32
-		Pt      point
-		Private uint32
-	}
+	var m winMsg
 	for int32(call(u32, "GetMessageW", uintptr(unsafe.Pointer(&m)), 0, 0, 0)) > 0 {
 		if m.Msg == wmBlock {
 			for i, h := range a.hooks {
@@ -667,6 +684,8 @@ func wndProc(h, msg, w, l uintptr) uintptr {
 		call(u32, "GetClientRect", h, uintptr(unsafe.Pointer(&r)))
 		if h == a.show {
 			a.paintDemo(dc, r)
+		} else if h == a.ask {
+			a.paintPoll(dc, r)
 		} else if h == a.over {
 			a.mu.Lock()
 			t, left := a.attText, int(time.Until(a.attUntil).Seconds())+1
@@ -700,6 +719,9 @@ func wndProc(h, msg, w, l uintptr) uintptr {
 			a.menu()
 			call(u32, "InvalidateRect", h, 0, 0)
 		}
+		if h == a.ask {
+			a.clickPoll(l)
+		}
 		return 0
 	case 0x10: // WM_CLOSE: индикатор не закрывается
 		return 0
@@ -707,6 +729,9 @@ func wndProc(h, msg, w, l uintptr) uintptr {
 		if h == a.bar {
 			a.place()
 		}
+	case wmPoll:
+		a.placePoll(int(w))
+		return 0
 	case wmDemo:
 		switch w {
 		case 0:
@@ -731,13 +756,7 @@ func wndProc(h, msg, w, l uintptr) uintptr {
 }
 
 func (a *agentProc) draw(dc uintptr, r rect, color uintptr, text string, size int, multi bool) {
-	br := call(g32, "CreateSolidBrush", color)
-	call(u32, "FillRect", dc, uintptr(unsafe.Pointer(&r)), br)
-	call(g32, "DeleteObject", br)
-	f := call(g32, "CreateFontW", uintptr(-a.px(size)), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, u16("Segoe UI"))
-	old := call(g32, "SelectObject", dc, f)
-	call(g32, "SetBkMode", dc, 1)
-	call(g32, "SetTextColor", dc, 0xFFFFFF)
+	fill(dc, r, color)
 	flags := uintptr(0x1 | 0x4 | 0x20 | 0x8000 | 0x800) // центр, одна строка, многоточие
 	if multi {
 		flags = 0x1 | 0x10 | 0x800
@@ -745,6 +764,17 @@ func (a *agentProc) draw(dc uintptr, r rect, color uintptr, text string, size in
 		r.T += h / 3
 		r.L, r.R = r.L+int32(a.px(60)), r.R-int32(a.px(60))
 	}
+	a.text(dc, r, text, size, flags)
+}
+
+func (a *agentProc) text(dc uintptr, r rect, text string, size int, flags uintptr) {
+	if text == "" {
+		return
+	}
+	f := call(g32, "CreateFontW", uintptr(-a.px(size)), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, u16("Segoe UI"))
+	old := call(g32, "SelectObject", dc, f)
+	call(g32, "SetBkMode", dc, 1)
+	call(g32, "SetTextColor", dc, 0xFFFFFF)
 	call(u32, "DrawTextW", dc, u16(text), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags)
 	call(g32, "SelectObject", dc, old)
 	call(g32, "DeleteObject", f)
@@ -779,10 +809,12 @@ func monitor(n int) rect {
 	return ms[n]
 }
 
-func capture(width, mon int) []byte {
+func capture(width, mon int) []byte { return grab(width, monitor(mon), 0, nil) }
+
+// grab снимает область m рабочего стола или, если задано win, отдельное окно: даже закрытое другими.
+func grab(width int, m rect, win uintptr, after func(dc uintptr, w, h int)) []byte {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	m := monitor(mon)
 	sw, sh := int(m.R-m.L), int(m.B-m.T)
 	if sw <= 0 || sh <= 0 {
 		return nil
@@ -806,7 +838,25 @@ func capture(width, mon int) []byte {
 	old := call(g32, "SelectObject", dc, bmp)
 	defer call(g32, "SelectObject", dc, old)
 	call(g32, "SetStretchBltMode", dc, 4)
-	if call(g32, "StretchBlt", dc, 0, 0, uintptr(w), uintptr(h), scr, uintptr(m.L), uintptr(m.T), uintptr(sw), uintptr(sh), 0xCC0020) == 0 {
+	from, x, y := scr, int(m.L), int(m.T)
+	if win != 0 {
+		var wr rect
+		call(u32, "GetWindowRect", win, uintptr(unsafe.Pointer(&wr)))
+		ww, wh := uintptr(wr.R-wr.L), uintptr(wr.B-wr.T)
+		if ww == 0 || wh == 0 || ww > 16000 || wh > 16000 {
+			return nil
+		}
+		from = call(g32, "CreateCompatibleDC", scr)
+		defer call(g32, "DeleteDC", from)
+		wb := call(g32, "CreateCompatibleBitmap", scr, ww, wh)
+		defer call(g32, "DeleteObject", wb)
+		defer call(g32, "SelectObject", from, call(g32, "SelectObject", from, wb))
+		if call(u32, "PrintWindow", win, from, 2) == 0 && call(u32, "PrintWindow", win, from, 0) == 0 { // Windows 7 не знает флага 2
+			return nil
+		}
+		x, y = int(m.L-wr.L), int(m.T-wr.T)
+	}
+	if call(g32, "StretchBlt", dc, 0, 0, uintptr(w), uintptr(h), from, uintptr(x), uintptr(y), uintptr(sw), uintptr(sh), 0xCC0020) == 0 {
 		return nil
 	}
 	ci := struct {
@@ -817,6 +867,9 @@ func capture(width, mon int) []byte {
 	ci.Size = uint32(unsafe.Sizeof(ci))
 	if call(u32, "GetCursorInfo", uintptr(unsafe.Pointer(&ci))) != 0 && ci.Flags == 1 {
 		call(u32, "DrawIconEx", dc, uintptr(int(ci.Pt.X-m.L)*w/sw), uintptr(int(ci.Pt.Y-m.T)*h/sh), ci.Cursor, 0, 0, 0, 0, 3)
+	}
+	if after != nil {
+		after(dc, w, h)
 	}
 	call(g32, "GdiFlush")
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -907,7 +960,7 @@ func windowList() []WinInfo {
 	out, fg := []WinInfo{}, call(u32, "GetForegroundWindow")
 	dwm := windows.NewLazySystemDLL("dwmapi.dll")
 	for _, h := range enum(0) {
-		if h == ag.bar || h == ag.over || h == ag.show || call(u32, "IsWindowVisible", h) == 0 || call(u32, "GetWindowTextLengthW", h) == 0 {
+		if h == ag.bar || h == ag.over || h == ag.show || h == ag.ask || call(u32, "IsWindowVisible", h) == 0 || call(u32, "GetWindowTextLengthW", h) == 0 {
 			continue
 		}
 		var cloaked uint32 // скрытые окна приостановленных приложений

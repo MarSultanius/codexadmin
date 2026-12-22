@@ -48,7 +48,7 @@ func (a *api) login(u *User) {
 	}
 }
 
-var adminOnly = []string{"bind", "revoke", "users", "userset", "userdel", "import"}
+var adminOnly = []string{"bind", "revoke", "users", "userset", "userdel", "import", "kit", "update"}
 var beforeLogin = []string{"session", "login", "setup", "quit"}
 
 func runConsole(dir, listen string, open bool) error {
@@ -149,6 +149,15 @@ func (c *Coord) view() map[string]any {
 		d := *c.demo
 		demo = &d
 	}
+	var poll *Poll
+	if c.poll != nil {
+		p := *c.poll
+		p.Votes = map[int]int{}
+		for n, v := range c.poll.Votes {
+			p.Votes[n] = v
+		}
+		poll = &p
+	}
 	for _, n := range allSeats() {
 		v := SeatView{Seat: n, Status: "Не подключено", Extra: c.st.Extra[n], Absent: slices.Contains(c.st.Cfg.Absent, n)}
 		if g != nil {
@@ -180,7 +189,7 @@ func (c *Coord) view() map[string]any {
 	if rules == nil {
 		rules = []TRule{}
 	}
-	return map[string]any{"now": nowMs(), "user": c.user, "lesson": c.st.Lesson, "rules": rules, "seats": seats, "control": c.ctlSeat, "apps": catalog, "jobs": append([]Job{}, c.jobs...), "demo": demo, "undo": c.undo != nil, "cfg": c.st.Cfg}
+	return map[string]any{"now": nowMs(), "user": c.user, "lesson": c.st.Lesson, "rules": rules, "seats": seats, "control": c.ctlSeat, "apps": catalog, "jobs": append([]Job{}, c.jobs...), "demo": demo, "poll": poll, "kit": len(studentBin) > 0, "version": version, "undo": c.undo != nil, "cfg": c.st.Cfg}
 }
 
 func (a *api) handler() http.Handler {
@@ -356,11 +365,42 @@ func (a *api) handler() http.Handler {
 		if err := d.Decode(&on); err != nil {
 			return nil, err
 		}
-		c.mu.Lock()
-		if c.demo != nil {
-			c.demo.Pause = on
+		c.pauseDemo(&on)
+		return ok(nil)
+	})
+	post("sources", func(*json.Decoder) (any, error) { // что можно показать ученикам
+		return map[string]any{"wins": demoWindows(), "mons": len(monitors())}, nil
+	})
+	post("poll", func(d *json.Decoder) (any, error) {
+		var q Poll
+		if err := d.Decode(&q); err != nil {
+			return nil, err
 		}
+		return c.startPoll(q)
+	})
+	post("polloff", func(*json.Decoder) (any, error) { c.stopPoll(); return ok(nil) })
+	post("kit", func(*json.Decoder) (any, error) {
+		dir, code, err := c.makeKit()
+		if err != nil {
+			return nil, err
+		}
+		exec.Command("explorer", dir).Start()
+		return map[string]string{"dir": dir, "code": code}, nil
+	})
+	post("update", func(d *json.Decoder) (any, error) {
+		var seats []int
+		if err := d.Decode(&seats); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		busy := c.st.Lesson != nil
 		c.mu.Unlock()
+		if busy {
+			return nil, errors.New("сначала завершите урок")
+		}
+		for _, n := range seats {
+			go c.updateSeat(n)
+		}
 		return ok(nil)
 	})
 	post("demooff", func(*json.Decoder) (any, error) { c.stopDemo(); return ok(nil) })
@@ -459,22 +499,7 @@ func (a *api) handler() http.Handler {
 		if q.Type == "control" && len(q.Seats) != 1 {
 			return nil, errors.New("управление доступно только для одного места")
 		}
-		out := map[int]Ack{}
-		var mu sync.Mutex
-		var wg sync.WaitGroup
-		for _, n := range q.Seats { // ошибка одного места не прерывает остальные
-			wg.Add(1)
-			n := n
-			go func() {
-				defer wg.Done()
-				r := c.command(n, q.Type, q.Args)
-				mu.Lock()
-				out[n] = r
-				mu.Unlock()
-			}()
-		}
-		wg.Wait()
-		return out, nil
+		return c.sendAll(q.Seats, q.Type, q.Args), nil
 	})
 	post("input", func(d *json.Decoder) (any, error) {
 		var q struct {

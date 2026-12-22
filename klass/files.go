@@ -83,13 +83,17 @@ func keepBoth(p, sha string) (path string, same bool) {
 	}
 }
 
+func desktopDir() (string, error) {
+	if testDesktop != "" {
+		return testDesktop, nil
+	}
+	return windows.KnownFolderPath(windows.FOLDERID_Desktop, 0)
+}
+
 func classDir(sub string) (string, error) {
-	d, err := windows.KnownFolderPath(windows.FOLDERID_Desktop, 0)
+	d, err := desktopDir()
 	if err != nil {
 		return "", err
-	}
-	if testDesktop != "" {
-		d = testDesktop
 	}
 	d = filepath.Join(d, "Класс", sub)
 	return d, os.MkdirAll(d, 0o755)

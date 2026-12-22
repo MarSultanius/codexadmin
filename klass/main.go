@@ -25,10 +25,19 @@ KlassStudent.exe   установка на ноутбук ученика (дво
   uninstall    удалить и вернуть прежние настройки
   ext ID       подключить расширение Edge из магазина
 
-Команда KlassTeacher.exe:
+Команды KlassTeacher.exe:
+  uninstall    удалить программу; настройки класса остаются
   reset-users  забыли пароль: удалить всех преподавателей и создать администратора заново
 
 Для разработки: console, dev-enroll, dev-client (см. tools/check_live.py)`
+
+// tell показывает итог команды окном: консоли у программ нет.
+func tell(err error, done string) {
+	if err != nil {
+		done = "Ошибка: " + err.Error()
+	}
+	message(done)
+}
 
 func main() {
 	cmd := map[string]string{"teacher": "console", "student": "setup"}[role]
@@ -37,8 +46,8 @@ func main() {
 		cmd, args = args[0], args[1:]
 	}
 	// Программа преподавателя не должна работать службой, а ученическая — открывать консоль учителя.
-	if only := map[string]string{"console": "teacher", "allow": "teacher", "reset-users": "teacher", "setup": "student", "service": "student", "agent": "student", "uninstall": "student",
-		"release": "student", "ext": "student", "dev-enroll": "dev", "dev-client": "dev"}[cmd]; role != "dev" && only != role {
+	if only := map[string]string{"console": "teacher", "install": "teacher", "reset-users": "teacher", "setup": "student", "service": "student", "agent": "student", "uninstall": "both",
+		"release": "student", "ext": "student", "dev-enroll": "dev", "dev-client": "dev", "dev-setup": "dev"}[cmd]; role != "dev" && only != role && only != "both" {
 		cmd = ""
 	}
 	f := flag.NewFlagSet(cmd, flag.ExitOnError)
@@ -64,16 +73,28 @@ func main() {
 		if lf, e := os.Create(filepath.Join(clientDir(), "service.log")); e == nil { // журнал только текущего запуска
 			log.SetOutput(lf)
 		}
+		if guardUpdate(studentExe()) {
+			log.Println("новая версия не запустилась, возвращена прежняя")
+			os.Exit(3) // Windows поднимет службу заново, уже прежней версии
+		}
 		err = svc.Run(svcName, service{})
 	case "console":
-		if !*nobrowser {
-			firstRun(*data)
+		if role == "teacher" && !*nobrowser {
+			var moved bool
+			if moved, err = placeTeacher(); moved || err != nil {
+				if err != nil && err != errNotDone {
+					message(err.Error())
+				}
+				break
+			}
 		}
 		if err = runConsole(*data, *listen, !*nobrowser); err != nil && !*nobrowser {
 			message(err.Error())
 		}
-	case "allow":
-		err = allowTeacher()
+	case "install":
+		if err = installTeacher(); err != nil {
+			message("Установка не удалась: " + err.Error())
+		}
 	case "reset-users":
 		var c *Coord
 		if c, err = newCoord(*data, ""); err == nil {
@@ -88,25 +109,34 @@ func main() {
 	case "setup":
 		err = setupStudent()
 	case "uninstall":
-		if err = uninstall(); err == nil {
-			fmt.Println("Удалено, прежние настройки возвращены.")
+		if !elevated() {
+			err = elevate("uninstall")
+			break
 		}
+		if role == "teacher" {
+			err = uninstallTeacher()
+		} else {
+			err = uninstall()
+		}
+		tell(err, "Программа удалена.")
 	case "release":
-		if err = releaseLocal(); err == nil {
-			fmt.Println("Правила урока сняты.")
-		}
+		err = releaseLocal()
+		tell(err, "Правила урока сняты.")
 	case "ext":
 		if len(args) != 1 || len(args[0]) != 32 {
 			err = fmt.Errorf("укажите ID расширения из магазина, 32 буквы")
 			break
 		}
 		err = addExt(args[0])
+		tell(err, "Расширение подключено.")
 	case "dev-enroll":
 		var cfg *ClientCfg
 		if cfg, err = enroll(*server, *code, *seat); err == nil {
 			cfg.ExtID = devExtID
 			err = saveSecret(filepath.Join(*data, "client.dat"), cfg, false)
 		}
+	case "dev-setup": // вид окна установки, без прав администратора
+		err = wz.run()
 	case "dev-client":
 		// Режим «только разрешённые программы» здесь видит лишь klasstest*: окна разработчика не закрываются.
 		onlyPrefix = "klasstest"

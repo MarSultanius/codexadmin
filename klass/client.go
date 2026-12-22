@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const version = "0.2"
+const version = "0.3"
 
 type ClientCfg struct {
 	Server        string // имя или адрес ноутбука преподавателя с портом
@@ -63,6 +63,11 @@ type Client struct {
 	openBanned []string
 	tech       Tech
 	mac        string
+	lockErr    string
+	touchMu    sync.Mutex
+	touchHold  time.Time // касания выключены, управление ещё подтверждается
+	updMu      sync.Mutex
+	upd        []byte
 }
 
 func newClient(dir string, cfg ClientCfg) *Client {
@@ -144,6 +149,7 @@ func (c *Client) tellAgent() {
 	u := &AgentUI{Viewing: c.online && time.Since(c.viewed) < 5*time.Second}
 	if l := c.pol.Lesson; l != nil {
 		u.Lesson, u.Profile, u.Ends, u.NoClip, u.Break = true, l.Profile, l.Ends, l.NoClip, l.Break
+		u.NoUSB = l.NoUSB && !l.Break
 	}
 	u.Proxy = c.cfg.Net && c.wantNet()
 	go c.agent.send(Msg{T: "ui", UI: u})
@@ -194,6 +200,8 @@ func (c *Client) run(stop <-chan struct{}) {
 		go func() { // netsh медленный и не должен задерживать остальное
 			for {
 				c.syncNet()
+				c.syncLocks()
+				c.syncTouch()
 				select {
 				case <-stop:
 					return
@@ -323,6 +331,10 @@ func (c *Client) fromCoord(l *link, m Msg) {
 		if a != nil && (lesson || m.Text == "off") {
 			a.send(m)
 		}
+	case "snd":
+		if lesson && a != nil {
+			a.send(m)
+		}
 	case "frame":
 		if !lesson || a == nil || m.Width < 64 || m.Width > 1920 {
 			l.raw('F', nil)
@@ -404,6 +416,8 @@ func (c *Client) exec(cmd Cmd) Ack {
 		return Ack{Status: stApplied, Data: b}
 	case "power":
 		return c.power(arg["op"], cmd)
+	case "update":
+		return c.takeUpdate(arg)
 	case "message", "attention":
 		if len(arg["text"]) > 1000 {
 			return rej("слишком длинный текст")
@@ -411,6 +425,17 @@ func (c *Client) exec(cmd Cmd) Ack {
 	case "control":
 		if m := arg["mode"]; m != "" && m != "help" && m != "exclusive" {
 			return rej("неизвестный режим")
+		}
+		c.mu.Lock()
+		touch := c.ainfo.Touch && arg["mode"] == "exclusive"
+		c.mu.Unlock()
+		if touch {
+			if err := c.touchOff(); err != nil {
+				return rej("есть сенсорный экран: " + err.Error() + ". Доступна совместная помощь")
+			}
+			c.mu.Lock()
+			c.touchHold = time.Now().Add(15 * time.Second)
+			c.mu.Unlock()
 		}
 	}
 	if a == nil || session != "ok" {
@@ -487,7 +512,7 @@ func (c *Client) state() State {
 	defer c.mu.Unlock()
 	s := State{Client: version, Ver: c.pol.Ver, Session: c.session, Issues: []string{}, Pending: []string{}, App: c.ainfo.App,
 		Domain: c.ext.host, Control: c.ainfo.Control, Left: c.ainfo.Left, Need: c.ainfo.Need, Asks: slices.Clone(c.asks),
-		Events: slices.Clone(c.events), Tech: c.tech, Vol: c.ainfo.Vol, Muted: c.ainfo.Muted, Mons: c.ainfo.Mons, Tabs: -1, Notes: []string{}, Blocked: []string{}, Sites: []string{}}
+		Events: slices.Clone(c.events), Tech: c.tech, Vol: c.ainfo.Vol, Muted: c.ainfo.Muted, Mons: c.ainfo.Mons, Poll: c.ainfo.Poll, Vote: c.ainfo.Vote, Tabs: -1, Notes: []string{}, Blocked: []string{}, Sites: []string{}}
 	if c.pol.Lesson != nil {
 		s.Sites = sites
 	}
@@ -528,8 +553,24 @@ func (c *Client) state() State {
 			}
 		}
 	}
-	if ext && c.wantNet() { // расширение необязательно, но если работает, его ответ проверяем
-		if h := c.ext.want(c.pol.webRules(nowMs())); c.ext.ver != h {
+	if l := c.pol.Lesson; l != nil && !l.Break {
+		if c.lockErr != "" {
+			s.Issues = append(s.Issues, c.lockErr)
+		}
+		if l.NoUSB && c.cfg.Net {
+			for _, d := range c.ainfo.USB {
+				s.Pending = append(s.Pending, "Флешка "+d+" ещё доступна. Попросите её вынуть.")
+			}
+		}
+		if (l.NoDown || l.NoExt) && (procs["firefox"] || procs["opera"] || procs["ie"]) {
+			s.Issues = append(s.Issues, "Запрет загрузок и расширений не действует в Firefox, Opera и Internet Explorer. Запретите эти браузеры или закройте их.")
+		}
+		if l.MaxTabs > 0 && !ext {
+			s.Issues = append(s.Issues, "Предел числа вкладок требует расширения в браузере.")
+		}
+	}
+	if ext && (c.wantNet() || c.maxTabs() > 0) { // расширение необязательно, но если работает, его ответ проверяем
+		if h := c.ext.want(c.pol.webRules(nowMs()), c.maxTabs()); c.ext.ver != h {
 			s.Pending = append(s.Pending, "Правила сайтов ещё не подтверждены браузером")
 		} else if c.ext.left > 0 {
 			s.Pending = append(s.Pending, "Остались открытые запрещённые вкладки: "+strconv.Itoa(c.ext.left))
@@ -543,7 +584,6 @@ func (c *Client) state() State {
 			}
 		}
 	}
-	_ = procs
 	for _, t := range c.openBanned {
 		s.Pending = append(s.Pending, t+" ещё открыта. Ученику предложено закрыть.")
 	}
@@ -598,7 +638,7 @@ func (c *Client) ask(host string) { // под c.mu
 }
 
 // Команды, которые доступны и вне урока. Экран, ввод и файлы сюда не входят.
-var anytime = []string{"power"}
+var anytime = []string{"power", "update"}
 
 func (c *Client) power(op string, cmd Cmd) Ack {
 	rej := func(s string) Ack { return Ack{Status: stRejected, Reason: s} }

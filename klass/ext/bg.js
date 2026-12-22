@@ -8,7 +8,7 @@ const post = async (path, body) => {
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const page = r => 'blocked.html?' + new URLSearchParams({ rule: r.rule, reason: r.reason, until: r.until });
 
-let ver = '', left = 0, host = '', rules = [], running = false;
+let ver = '', left = 0, host = '', rules = [], max = 0, running = false;
 
 function toDNR(rs) {
   return rs.flatMap((r, i) => {
@@ -84,7 +84,7 @@ async function loop() {
     try {
       const m = await post('/poll', { ver, left, host, tabs: (await chrome.tabs.query({})).length });
       if (m.ver !== ver) {
-        await setRules(m.rules);
+        await setRules(m.rules); max = m.max || 0;
         if (await sweep(await chrome.tabs.query({}))) await wait(1500);
         await countLeft();
         ver = m.ver;
@@ -97,6 +97,7 @@ async function loop() {
       if (!rules.length) rules = (await chrome.storage.session.get('rules')).rules || [];
       const live = rules.filter(r => !r.until || r.until > Date.now());
       if (live.length !== rules.length) await setRules(live).catch(() => {});
+      if (!live.length) max = 0;
       ver = '';
       await wait(2000);
     }
@@ -113,6 +114,12 @@ async function active() {
 chrome.tabs.onUpdated.addListener((id, info, tab) => {
   if (info.url && rules.length) sweep([tab]).catch(() => {});
   if (info.url) active();
+});
+// Предел вкладок закрывает только новую: открытые раньше вкладки с работой не трогаем.
+chrome.tabs.onCreated.addListener(async t => {
+  if (!max || (await chrome.tabs.query({})).length <= max) return;
+  await chrome.tabs.remove(t.id).catch(() => {});
+  post('/toomany', {}).catch(() => {});
 });
 chrome.tabs.onActivated.addListener(active);
 chrome.windows.onFocusChanged.addListener(active);

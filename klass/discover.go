@@ -10,12 +10,12 @@ import (
 
 // Поиск ноутбука преподавателя в сети класса: адрес может смениться после перезапуска роутера.
 // Ответу не верим: дальше соединение всё равно проверяет сертификат.
-var findPort = "47902"
+var findHost, findPort = "", "47902"
 
 func findQuery(fp []byte) []byte { return []byte("klass?" + hex.EncodeToString(fp)) }
 
 func (c *Coord) answerFind(listen string) {
-	pc, err := net.ListenPacket("udp4", ":"+findPort)
+	pc, err := net.ListenPacket("udp4", findHost+":"+findPort)
 	if err != nil {
 		return
 	}

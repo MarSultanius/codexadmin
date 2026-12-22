@@ -1,6 +1,6 @@
 """Настоящие консоль, служба места и расширение в отдельном браузере Playwright.
 Запуск: python tools/check_live.py [calc]. На экране на несколько секунд появится индикатор урока; calc откроет калькулятор."""
-import http.server, json, socket, os, pathlib, shutil, subprocess as sp, sys, tempfile, threading, time, urllib.error, urllib.request as rq
+import ctypes, http.server, json, socket, os, pathlib, shutil, subprocess as sp, sys, tempfile, threading, time, urllib.error, urllib.request as rq
 from playwright.sync_api import sync_playwright
 
 root = pathlib.Path(__file__).parent.parent; exe = str(root / "dist/klass.exe")
@@ -21,6 +21,11 @@ def until(f, s=8):
             if r := f(): return r
         except Exception: pass
         pump()  # time.sleep не пропускает события браузера, и url страниц устаревает
+U = ctypes.windll.user32
+def window(title):  # видимое окно с таким заголовком
+    h = U.FindWindowW(None, title); return h if h and U.IsWindowVisible(h) else 0
+def click(h, x, y, up_only=True):
+    for m in ([0x202] if up_only else [0x201, 0x200, 0x202]): U.PostMessageW(h, m, 0, y << 16 | x)
 def calcs(): return "CalculatorApp" in sp.run(["tasklist", "/fi", "imagename eq CalculatorApp.exe"], capture_output=True).stdout.decode("cp866", "ignore")
 try:
     p = sp.Popen([exe, "console", "-nobrowser", "-listen", "127.0.0.1:47999", "-data", d + "/t"], stdout=sp.PIPE, env=dict(os.environ, KLASS_TEST_DESKTOP=d + "/docs")); ps.append(p)
@@ -120,7 +125,30 @@ try:
             m = seat()["state"]["muted"]; cmd("volume", level="25"); a1 = until(lambda: seat()["state"]["vol"] == 25); cmd("volume", level="restore")
             ok("звук меняется и возвращается", a1 and until(lambda: (seat()["state"]["vol"], seat()["state"]["muted"]) == (v, m)))
         ok("в проверке питание не меняется", cmd("power", op="shutdown")["status"] == "Отклонено")
-        api("demo", dict(src=0, seats=[1], full=False)); time.sleep(2); ok("показ идёт", api("state")["demo"]); api("demooff")
+        # Опрос: окно у ученика, ответ щелчком, результат у преподавателя.
+        r = api("poll", dict(q="Всё понятно?", opts=["Да", "Нет"], seats=[1])); w = until(lambda: window("Вопрос преподавателя"))
+        ok("вопрос на экране ученика", r["1"]["status"] == "Применено" and w)
+        k = U.GetDpiForSystem() / 96; click(w, int(200 * k), int((130 + 58 + 10) * k))
+        ok("ответ дошёл, окно закрылось", until(lambda: api("state")["poll"]["votes"] == {"1": 2}) and until(lambda: not window("Вопрос преподавателя"))); api("polloff")
+        # Предел вкладок: лишняя закрывается, прежние остаются.
+        start("Вкладки", maxtabs=len(c.pages) + 1, change=True); until(lambda: not seat()["state"]["pending"])
+        x1 = c.new_page(); idle.wait_for_timeout(700)
+        try: x2 = c.new_page().is_closed
+        except Exception: x2 = lambda: True  # расширение закрыло вкладку раньше, чем её увидел Playwright
+        ok("лишняя вкладка закрыта, прежние целы", until(x2) and not x1.is_closed()); start("Практика", change=True)
+        # Показ: весь экран со звуком и рисунком, потом одно окно.
+        src = api("sources"); mine = next((w["id"] for w in src["wins"] if "klasstest" in w["title"].lower()), 0)
+        api("demo", dict(src=0, seats=[1], full=False, sound=True)); view = until(lambda: window("Экран преподавателя")); bar = until(lambda: window("Класс: инструменты показа"))
+        ok("показ идёт, панель открыта", api("state")["demo"] and view and bar)
+        btn = lambda i: click(bar, int((22 + 84 * i + 40) * k), 10)
+        btn(2); g = until(lambda: window("Класс: рисование")); click(g, 300, 500, False); time.sleep(.4); btn(0)
+        ok("после рисования мышь возвращается", until(lambda: not window("Класс: рисование")) and window("Класс: рисунок"))
+        import winsound; winsound.PlaySound("SystemAsterisk", winsound.SND_ALIAS | winsound.SND_ASYNC); time.sleep(1.2)
+        ok("звук показа передаётся без ошибок", api("state")["demo"]["sound"])
+        btn(9); ok("пауза с панели", until(lambda: api("state")["demo"]["pause"])); btn(9)
+        btn(10); ok("«Закончить» убирает показ и панель", until(lambda: not api("state")["demo"]) and until(lambda: not window("Экран преподавателя") and not window("Класс: инструменты показа") and not window("Класс: рисунок")))
+        if mine: api("demo", dict(src=0, seats=[1], full=False, win=mine)); ok("показ одного окна", until(lambda: window("Экран преподавателя"))); api("demooff")
+        else: print("SKIP показ одного окна: у проверочной программы нет заголовка")
         f = rq.urlopen(rq.Request(base + "/api/frame?seat=1&w=640", headers={"X-Klass": key}), timeout=5).read(); ok("кадр экрана", f[:2] == b"\xff\xd8")
         start("Контрольная", strict=True, allow=["good.test"], change=True); ch.close()
         if "calc" in sys.argv:

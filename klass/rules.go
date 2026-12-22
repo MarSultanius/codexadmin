@@ -30,6 +30,10 @@ type Lesson struct {
 	NetOff   bool   `json:"netoff"`   // внешний интернет закрыт полностью
 	AppsOnly bool   `json:"appsonly"` // только разрешённые программы
 	NoClip   bool   `json:"noclip"`   // буфер обмена очищается
+	NoUSB    bool   `json:"nousb"`    // флешки закрыты
+	NoDown   bool   `json:"nodown"`   // загрузка файлов из браузера закрыта
+	NoExt    bool   `json:"noext"`    // расширения браузера закрыты
+	MaxTabs  int    `json:"maxtabs"`  // 0 — без ограничения
 	Break    bool   `json:"break"`    // перемена: ограничения приостановлены
 }
 

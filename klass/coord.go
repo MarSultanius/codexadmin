@@ -53,6 +53,7 @@ type conn struct {
 	rtt      int
 	needAt   int64
 	demoBusy atomic.Bool
+	snd      chan Msg // звук показа: медленное место теряет куски, а не копит их
 }
 
 type Coord struct {
@@ -67,6 +68,7 @@ type Coord struct {
 	uiSeen  time.Time
 	jobs    []Job
 	demo    *Demo
+	poll    *Poll
 	undo    *undoStep
 	log     *Journal
 }
@@ -199,12 +201,24 @@ func (c *Coord) handle(t *tls.Conn) {
 		c.log.add(Event{Type: "Подключение", Result: stRejected, Reason: "устройство отозвано"})
 		return
 	}
-	k := &conn{link: l, c: t, seat: seat, seen: time.Now(), frame: make(chan []byte, 1), acks: map[string]chan Ack{}}
+	k := &conn{link: l, c: t, seat: seat, seen: time.Now(), frame: make(chan []byte, 1), acks: map[string]chan Ack{}, snd: make(chan Msg, 8)}
 	if old := c.conns[seat]; old != nil {
 		old.c.Close()
 	}
 	c.conns[seat] = k
 	c.mu.Unlock()
+	gone := make(chan struct{})
+	defer close(gone)
+	go func() {
+		for {
+			select {
+			case m := <-k.snd:
+				k.send(m)
+			case <-gone:
+				return
+			}
+		}
+	}()
 	defer func() {
 		c.mu.Lock()
 		if c.conns[seat] == k {
@@ -235,6 +249,7 @@ func (c *Coord) handle(t *tls.Conn) {
 				k.needAt = nowMs()
 			}
 			k.state = *m.State
+			c.vote(seat, m.State)
 			if !k.pinged.IsZero() {
 				k.rtt, k.pinged = int(time.Since(k.pinged).Milliseconds()), time.Time{}
 			}
@@ -261,7 +276,7 @@ func (c *Coord) handleEnroll(l *link) {
 	e := m.Enroll
 	cert, err := c.acceptEnroll(e)
 	ev := Event{Type: "Привязка", Seat: e.Seat, Result: stApplied}
-	r := &Enroll{Cert: cert}
+	r := &Enroll{Cert: cert, Seat: e.Seat}
 	if err != nil {
 		time.Sleep(time.Second)
 		ev.Result, ev.Reason, r.Err = stRejected, err.Error(), err.Error()
@@ -280,9 +295,21 @@ func (c *Coord) acceptEnroll(e *Enroll) ([]byte, error) {
 		}
 		return nil, errors.New("код недействителен или истёк")
 	}
-	if p.seat != e.Seat {
+	many := p.seat == 0 // код класса: место выбирает ученический ноутбук или берётся первое свободное
+	if many {
+		p.seat = e.Seat
+		for n := 1; p.seat == 0 && n <= seatCount; n++ {
+			if c.st.Seats[n] == nil {
+				p.seat = n
+			}
+		}
+		if p.seat < 1 || p.seat > seatCount {
+			return nil, errors.New("свободных мест нет")
+		}
+	} else if e.Seat != 0 && p.seat != e.Seat {
 		return nil, fmt.Errorf("код выдан для другого места")
 	}
+	e.Seat = p.seat
 	if c.st.Seats[p.seat] != nil {
 		return nil, errors.New("место уже занято, сначала отзовите устройство")
 	}
@@ -306,7 +333,9 @@ func (c *Coord) acceptEnroll(e *Enroll) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	delete(c.codes, e.Token)
+	if !many {
+		delete(c.codes, e.Token)
+	}
 	c.st.Seats[p.seat] = &Seat{Device: dev, Alias: p.alias}
 	return cert, c.save()
 }
@@ -314,7 +343,7 @@ func (c *Coord) acceptEnroll(e *Enroll) ([]byte, error) {
 func (c *Coord) newCode(seat int, alias string) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if seat < 1 || seat > seatCount {
+	if seat < 0 || seat > seatCount { // 0 — код для всего класса
 		return "", errors.New("номер места от 1 до 8")
 	}
 	if c.st.Seats[seat] != nil {
@@ -326,7 +355,11 @@ func (c *Coord) newCode(seat int, alias string) (string, error) {
 		}
 	}
 	code, tok := makeCode(c.st.CA)
-	c.codes[tok] = pendingCode{seat, alias, time.Now().Add(10 * time.Minute)}
+	life := 10 * time.Minute
+	if seat == 0 {
+		life = 2 * time.Hour
+	}
+	c.codes[tok] = pendingCode{seat, alias, time.Now().Add(life)}
 	return code, nil
 }
 
@@ -407,7 +440,7 @@ func (c *Coord) start(t Template, change bool) error {
 	if t.AppsOnly && len(t.Apps) == 0 {
 		return errors.New("выберите хотя бы одну разрешённую программу")
 	}
-	l := Lesson{Profile: t.Name, Strict: t.Strict, NetOff: t.NetOff, AppsOnly: t.AppsOnly, NoClip: t.NoClip}
+	l := Lesson{Profile: t.Name, Strict: t.Strict, NetOff: t.NetOff, AppsOnly: t.AppsOnly, NoClip: t.NoClip, NoUSB: t.NoUSB, NoDown: t.NoDown, NoExt: t.NoExt, MaxTabs: t.MaxTabs}
 	if cur == nil || !change {
 		return c.begin(l, t.Minutes, rules)
 	}
@@ -642,14 +675,14 @@ func (c *Coord) end(reason string) error {
 			return errNoLesson
 		}
 		c.log.add(Event{Author: c.user, Lesson: c.st.Lesson.ID, Type: "Завершить урок", Reason: reason, Result: stApplied})
-		c.st.Lesson, c.st.Rules, c.ctlSeat, c.demo, c.undo = nil, nil, 0, nil, nil
+		c.st.Lesson, c.st.Rules, c.ctlSeat, c.demo, c.poll, c.undo = nil, nil, 0, nil, nil, nil
 		c.st.Extra = map[int]int{}
 		return nil
 	})
 }
 
 var cmdTypes = []string{"listTabs", "closeTab", "openURL", "closeApp", "attention", "attentionOff", "message", "control", "handDown",
-	"closeOthers", "listApps", "launch", "volume", "askShare", "filePut", "fileList", "fileGet", "power"}
+	"closeOthers", "listApps", "launch", "volume", "askShare", "filePut", "fileList", "fileGet", "power", "poll", "pollOff", "update"}
 
 // command отправляет разовую команду и ждёт подтверждения. Отключённому месту
 // она не достаётся и позже не воспроизводится.

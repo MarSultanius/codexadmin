@@ -17,6 +17,9 @@ type Demo struct {
 	Seats []int `json:"seats"`
 	Full  bool  `json:"full"`
 	Pause bool  `json:"pause"`
+	Win   int64 `json:"win"` // окно преподавателя, 0 — весь монитор
+	Mon   int   `json:"mon"`
+	Sound bool  `json:"sound"`
 }
 
 func (c *Coord) startDemo(d Demo) error {
@@ -35,6 +38,25 @@ func (c *Coord) startDemo(d Demo) error {
 	}
 	d.Seats = slices.DeleteFunc(slices.Clone(d.Seats), func(n int) bool { return n == d.Src })
 	c.demo = &d
+	if d.Src == 0 {
+		area := monitor(d.Mon)
+		if d.Win != 0 { // рисовать нужно там, где стоит окно
+			if m := call(u32, "MonitorFromWindow", uintptr(d.Win), 2); m != 0 {
+				i := struct {
+					Size       uint32
+					Full, Work rect
+					Flags      uint32
+				}{Size: 40}
+				if call(u32, "GetMonitorInfoW", m, uintptr(unsafe.Pointer(&i))) != 0 {
+					area = i.Full
+				}
+			}
+		}
+		bd.start(area, func() { c.pauseDemo(nil) }, c.stopDemo)
+		if d.Sound {
+			go c.demoSound(&d)
+		}
+	}
 	go c.runDemo(&d)
 	c.log.add(Event{Author: c.whoLocked(), Lesson: c.st.Lesson.ID, Seat: d.Src, Type: "Показ экрана", Result: stApplied})
 	return nil
@@ -44,6 +66,44 @@ func (c *Coord) stopDemo() {
 	c.mu.Lock()
 	c.demo = nil
 	c.mu.Unlock()
+}
+
+// pauseDemo ставит показ на паузу или снимает с неё; nil — переключить.
+func (c *Coord) pauseDemo(on *bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.demo != nil {
+		c.demo.Pause = !c.demo.Pause
+		if on != nil {
+			c.demo.Pause = *on
+		}
+		bd.setPause(c.demo.Pause)
+	}
+}
+
+func (c *Coord) demoSound(d *Demo) {
+	on := func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.demo == d && c.st.Lesson != nil }
+	err := loopback(on, func(rate int, pcm []byte) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.demo != d || d.Pause {
+			return
+		}
+		for _, n := range d.Seats {
+			if k := c.conns[n]; k != nil {
+				select {
+				case k.snd <- Msg{T: "snd", Width: rate, Data: pcm}:
+				default:
+				}
+			}
+		}
+	})
+	if err != nil {
+		c.log.add(Event{Author: c.who(), Type: "Звук показа", Result: stRejected, Reason: err.Error()})
+		c.mu.Lock()
+		d.Sound = false // окно увидит, что звук не передаётся
+		c.mu.Unlock()
+	}
 }
 
 func (c *Coord) runDemo(d *Demo) {
@@ -72,7 +132,7 @@ func (c *Coord) runDemo(d *Demo) {
 			if d.Src == 0 {
 				last = nil
 				if !locked() {
-					last = capture(1280, 0)
+					last = bd.demoFrame(d.Mon, uintptr(d.Win))
 				}
 			} else {
 				last, _ = c.getFrame(d.Src, 1280, 0)
@@ -96,6 +156,9 @@ func (c *Coord) runDemo(d *Demo) {
 		}
 	}
 	c.mu.Lock()
+	if c.demo == nil {
+		bd.stop()
+	}
 	for _, n := range d.Seats {
 		if k := c.conns[n]; k != nil && c.demo == nil {
 			go k.send(Msg{T: "demo", Text: "off"})
@@ -149,6 +212,7 @@ func (a *agentProc) demoFrame(jpg []byte) {
 
 func (a *agentProc) demoOff() { // под a.mu
 	a.demoMode = ""
+	go a.snd.stop()
 	if a.demo.mode != "" {
 		a.demo = demoView{}
 		call(u32, "PostMessageW", a.show, wmDemo, 0, 0)

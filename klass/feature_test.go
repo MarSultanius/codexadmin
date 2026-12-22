@@ -108,6 +108,7 @@ func TestSafeRel(t *testing.T) {
 }
 
 func TestFind(t *testing.T) {
+	findHost = "127.0.0.1"                            // иначе брандмауэр спросит разрешение для проверки
 	findPort = strconv.Itoa(48000 + os.Getpid()%1000) // проверки 32 и 64 бита идут одновременно
 	c := newRig(t).c
 	go c.answerFind("0.0.0.0:47911")

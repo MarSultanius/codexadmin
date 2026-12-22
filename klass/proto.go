@@ -28,6 +28,7 @@ type Msg struct {
 	Width  int        `json:"width,omitempty"`
 	Mon    int        `json:"mon,omitempty"`
 	Text   string     `json:"text,omitempty"`
+	Data   []byte     `json:"data,omitempty"` // звук показа; Width — частота
 }
 
 type Cmd struct {
@@ -76,6 +77,8 @@ type State struct {
 	Left    int      `json:"left"`    // секунд до возврата ввода
 	Need    string   `json:"need"`    // просьба ученика
 	Asks    []string `json:"asks"`    // просьбы открыть сайт
+	Poll    string   `json:"poll"`    // на какой опрос отвечен
+	Vote    int      `json:"vote"`
 }
 
 // Notice — событие, связанное с правилами урока. Не доказательство списывания.
@@ -119,6 +122,7 @@ type AgentUI struct {
 	Proxy   bool   `json:"proxy"`
 	NoClip  bool   `json:"noclip"`
 	Break   bool   `json:"break"`
+	NoUSB   bool   `json:"nousb"`
 }
 
 type AgentInfo struct {
@@ -133,6 +137,10 @@ type AgentInfo struct {
 	Muted   bool      `json:"muted"`
 	Mons    int       `json:"mons"`
 	Proxy   bool      `json:"proxy"`
+	USB     []string  `json:"usb"`   // флешки, которые ученик может открыть
+	Touch   bool      `json:"touch"` // есть сенсорный экран
+	Poll    string    `json:"poll"`
+	Vote    int       `json:"vote"`
 }
 
 // link: [вид 1 байт][длина 4 байта][данные]. J — JSON, F — кадр JPEG.

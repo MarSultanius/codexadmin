@@ -65,6 +65,12 @@ func (c *Client) restoreNet() {
 	if err := fwClear(); err != nil {
 		log.Println("брандмауэр:", err)
 	}
+	if err := restoreLocks(c.dir); err != nil {
+		log.Println("политики:", err)
+	}
+	if err := touchOn(c.dir); err != nil {
+		log.Println("сенсорный экран:", err)
+	}
 }
 
 func startClient(dir string, dev bool, stop chan struct{}) (*Client, error) {
@@ -74,6 +80,10 @@ func startClient(dir string, dev bool, stop chan struct{}) (*Client, error) {
 	}
 	c := newClient(dir, cfg)
 	if cfg.Net { // правила, оставшиеся после внезапного выключения
+		if err := touchOn(dir); err != nil {
+			log.Println("сенсорный экран:", err)
+		}
+		go c.keepUpdate(studentExe())
 		if err := fwClear(); err != nil {
 			log.Println("брандмауэр:", err)
 		}
@@ -249,18 +259,18 @@ func localAccounts() ([]account, error) {
 
 func installed() bool { return fileExists(filepath.Join(clientDir(), "client.dat")) }
 
-func install(server, code, ext string, student account, seat int) error {
+func install(server, code, ext string, student account, seat int) (int, error) {
 	if installed() {
-		return errors.New("программа уже установлена")
+		return 0, errors.New("программа уже установлена")
 	}
 	if err := os.MkdirAll(clientDir(), 0o700); err != nil {
-		return err
+		return 0, err
 	}
-	undo := func(err error) error {
+	undo := func(err error) (int, error) {
 		if e := uninstall(); e != nil {
-			return fmt.Errorf("%w; откат: %v", err, e)
+			return 0, fmt.Errorf("%w; откат: %v", err, e)
 		}
-		return err
+		return 0, err
 	}
 	// Только SYSTEM и администраторы: здесь ключ устройства и правила.
 	if out, err := hidden("icacls", clientDir(), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F").CombinedOutput(); err != nil {
@@ -303,7 +313,15 @@ func install(server, code, ext string, student account, seat int) error {
 	if err != nil {
 		return undo(err)
 	}
-	return nil
+	// «Установлено» говорим, только когда служба действительно работает.
+	for i := 0; i < 5; i++ {
+		time.Sleep(time.Second)
+		if q, e := s.Query(); e != nil || q.State != svc.Running {
+			b, _ := os.ReadFile(filepath.Join(clientDir(), "service.log"))
+			return undo(fmt.Errorf("служба не запустилась. %s", clip(string(b), 300)))
+		}
+	}
+	return cfg.Seat, nil
 }
 
 func studentExe() string { return filepath.Join(programDir(), "KlassStudent.exe") }
@@ -323,8 +341,12 @@ func copySelf() error {
 	if err = os.MkdirAll(programDir(), 0o755); err != nil {
 		return err
 	}
-	for i := 0; i < 20; i++ { // Windows отпускает файл остановленной службы не сразу
-		if err = os.WriteFile(studentExe(), b, 0o755); err == nil {
+	return writeExe(studentExe(), b)
+}
+
+func writeExe(to string, b []byte) (err error) {
+	for i := 0; i < 20; i++ { // Windows отпускает файл остановленной программы не сразу
+		if err = os.WriteFile(to, b, 0o755); err == nil {
 			return nil
 		}
 		time.Sleep(300 * time.Millisecond)
@@ -509,6 +531,12 @@ func uninstall() error {
 	}
 	if err = fwClear(); err != nil {
 		return fmt.Errorf("брандмауэр: %w", err)
+	}
+	if err = restoreLocks(clientDir()); err != nil {
+		return fmt.Errorf("запреты урока не сняты, папка данных сохранена: %w", err)
+	}
+	if err = touchOn(clientDir()); err != nil {
+		return fmt.Errorf("сенсорный экран не включён, папка данных сохранена: %w", err)
 	}
 	if err = restoreEdge(); err != nil {
 		return fmt.Errorf("настройки Edge не восстановлены, папка данных сохранена: %w", err)

@@ -175,12 +175,12 @@ func com(p unsafe.Pointer, n int, a ...uintptr) error {
 	return nil
 }
 
-func withVolume(f func(v unsafe.Pointer) error) error {
+func withDevice(f func(dev unsafe.Pointer) error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	call(ole32, "CoInitializeEx", 0, 0)
 	defer call(ole32, "CoUninitialize")
-	var en, dev, vol unsafe.Pointer
+	var en, dev unsafe.Pointer
 	if int32(call(ole32, "CoCreateInstance", uintptr(unsafe.Pointer(&clsidEnum)), 0, 23, uintptr(unsafe.Pointer(&iidEnum)), uintptr(unsafe.Pointer(&en)))) < 0 {
 		return errNoSound
 	}
@@ -189,11 +189,18 @@ func withVolume(f func(v unsafe.Pointer) error) error {
 		return errNoSound
 	}
 	defer com(dev, 2)
-	if com(dev, 3, uintptr(unsafe.Pointer(&iidVolume)), 23, 0, uintptr(unsafe.Pointer(&vol))) != nil || vol == nil {
-		return errNoSound
-	}
-	defer com(vol, 2)
-	return f(vol)
+	return f(dev)
+}
+
+func withVolume(f func(v unsafe.Pointer) error) error {
+	return withDevice(func(dev unsafe.Pointer) error {
+		var vol unsafe.Pointer
+		if com(dev, 3, uintptr(unsafe.Pointer(&iidVolume)), 23, 0, uintptr(unsafe.Pointer(&vol))) != nil || vol == nil {
+			return errNoSound
+		}
+		defer com(vol, 2)
+		return f(vol)
+	})
 }
 
 // getVolume: громкость 0–100 и признак «без звука».
