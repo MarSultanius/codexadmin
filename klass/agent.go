@@ -98,10 +98,14 @@ type agentProc struct {
 
 var ag = &agentProc{down: map[string]Input{}}
 
-func runAgent() {
+func dpiAware() {
 	if call(u32, "SetProcessDpiAwarenessContext", ^uintptr(3)) == 0 { // PER_MONITOR_AWARE_V2
 		call(u32, "SetProcessDPIAware")
 	}
+}
+
+func runAgent() {
+	dpiAware()
 	ag.out = &link{r: os.Stdin, w: os.Stdout}
 	ag.lastPing = time.Now()
 	ready := make(chan struct{})

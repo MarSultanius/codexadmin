@@ -491,6 +491,9 @@ func uninstall() error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return errors.New("нужны права администратора")
 	}
+	if self, _ := os.Executable(); strings.EqualFold(self, studentExe()) {
+		return errors.New("для удаления запустите скачанный KlassStudent.exe, а не установленную копию")
+	}
 	m, err := mgr.Connect()
 	if err != nil {
 		return err

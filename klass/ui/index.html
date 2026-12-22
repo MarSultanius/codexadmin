@@ -53,8 +53,7 @@ dialog::backdrop{background:#000a}dialog h2{font-size:1.3rem;margin-bottom:.7rem
 #stage.ctl{outline:4px solid var(--warn);outline-offset:-4px;cursor:crosshair}
 #toast{position:fixed;left:50%;bottom:4.2rem;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:.6rem 1rem;border-radius:8px;max-width:min(640px,calc(100vw - 32px));z-index:9;white-space:pre-line}
 #toast:empty{display:none}
-#menu{position:fixed;z-index:8;background:var(--card);border:1px solid var(--mute);border-radius:8px;padding:.3rem;display:grid;min-width:210px;max-height:80dvh;overflow:auto;box-shadow:0 6px 24px #0005;margin:0;color:inherit;inset:auto}
-#menu:not(:popover-open){display:none}
+#menu{position:fixed;z-index:8;background:var(--card);border:1px solid var(--mute);border-radius:8px;padding:.3rem;display:grid;min-width:210px;max-height:80dvh;overflow:auto;box-shadow:0 6px 24px #0005;margin:0}
 #menu button{border:0;background:none;text-align:left;padding:.45rem .7rem}#menu button:hover:not(:disabled),#menu button:focus-visible{background:var(--bg)}
 #menu hr{width:100%;border:0;border-top:1px solid var(--line);margin:.25rem 0}
 #find{width:150px}#grid.c3{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr))}#grid.c2{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none;grid-auto-rows:46%;overflow:auto}
@@ -79,7 +78,7 @@ fieldset{border:1px solid var(--line);border-radius:8px;margin:.6rem 0;padding:.
 <footer id="foot"></footer>
 <dialog id="dlg"></dialog>
 <dialog id="view"><div class="bar" id="vbar"></div><div id="stage" tabindex="0"></div></dialog>
-<div id="menu" role="menu" popover></div>
+<div id="menu" role="menu" hidden></div>
 <div id="toast" role="status"></div>
 <script>
 const $ = id => document.getElementById(id), token = location.hash.slice(1);
@@ -240,10 +239,12 @@ function endDialog() {
 // ---- меню ----
 function menu(at, items) {
   const m = $('menu'), q = at.currentTarget?.getBoundingClientRect?.(), x = at.clientX || q?.left || 0, y = at.clientX ? at.clientY : q?.bottom || 0;
-  m.replaceChildren(...items.filter(Boolean).map(i => i === '-' ? h('hr') : h('button', { type: 'button', role: 'menuitem', disabled: !!i[2], onclick: () => { m.hidePopover(); i[1](); } }, i[0])));
-  m.showPopover(); m.style.left = Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8)) + 'px'; m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + 'px';
+  m.replaceChildren(...items.filter(Boolean).map(i => i === '-' ? h('hr') : h('button', { type: 'button', role: 'menuitem', disabled: !!i[2], onclick: () => { m.hidden = true; i[1](); } }, i[0])));
+  at.stopPropagation?.(); m.hidden = false; m.style.left = Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8)) + 'px'; m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + 'px';
   m.querySelector('button:not(:disabled)')?.focus();
 }
+addEventListener('pointerdown', e => { if (!e.target.closest?.('#menu')) $('menu').hidden = true; }, true); // popover есть не во всех браузерах Windows 7
+addEventListener('keydown', e => { if (e.key === 'Escape') $('menu').hidden = true; });
 $('menu').onkeydown = e => { const b = [...$('menu').querySelectorAll('button:not(:disabled)')], i = b.indexOf(document.activeElement), d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) { e.preventDefault(); b[(i + d + b.length) % b.length].focus(); } };
 const act = (seats, type, args) => run(() => cmd(seats, type, args));
 const powerAsk = (seats, op, text) => () => dialog(text + '?', [h('p', {}, `Места: ${seats.map(nn).join(', ')}. ` + (['shutdown', 'restart'].includes(op) ? 'Ученики увидят предупреждение и получат минуту на сохранение. Отменить можно командой «Отменить выключение».' : ''))], text, () => cmd(seats, 'power', { op }), 'bad');

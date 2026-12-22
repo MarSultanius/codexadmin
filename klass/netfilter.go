@@ -55,7 +55,7 @@ func (c *Client) hostBan(host string) *WebRule {
 
 func privateHost(host string) bool {
 	ip := net.ParseIP(host)
-	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
+	return ip != nil && (ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
 }
 
 func (c *Client) proxyHandler() http.Handler {

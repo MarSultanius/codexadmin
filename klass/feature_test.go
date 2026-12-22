@@ -127,3 +127,14 @@ func TestStructSizes(t *testing.T) { // SendInput принимает тольк�
 		t.Fatal(a, b, want)
 	}
 }
+
+func TestPrivateHost(t *testing.T) { // служба работает от SYSTEM и не должна открывать местные адреса
+	for _, h := range []string{"127.0.0.1", "0.0.0.0", "::1", "::", "::ffff:127.0.0.1", "192.168.1.1", "169.254.1.1", "fe80::1"} {
+		if !privateHost(h) {
+			t.Error(h)
+		}
+	}
+	if privateHost("8.8.8.8") || privateHost("example.org") {
+		t.Error("внешний адрес")
+	}
+}

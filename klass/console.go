@@ -52,6 +52,7 @@ var adminOnly = []string{"bind", "revoke", "users", "userset", "userdel", "impor
 var beforeLogin = []string{"session", "login", "setup", "quit"}
 
 func runConsole(dir, listen string, open bool) error {
+	dpiAware() // иначе показ своего экрана обрежется при масштабе Windows больше 100%
 	urlFile := filepath.Join(dir, "console.dat")
 	c, err := newCoord(dir, "")
 	if err != nil {
@@ -203,12 +204,7 @@ func (a *api) handler() http.Handler {
 				http.Error(w, `{"error":"нужны права администратора"}`, http.StatusForbidden)
 				return
 			}
-			// Тело читаем целиком: иначе соединение может оборваться раньше ответа.
-			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-			var out any
-			if err == nil {
-				out, err = f(json.NewDecoder(bytes.NewReader(b)))
-			}
+			out, err := f(json.NewDecoder(r.Body))
 			w.Header().Set("Content-Type", "application/json")
 			if err != nil {
 				w.WriteHeader(http.StatusBadRequest)
@@ -540,6 +536,14 @@ func (a *api) handler() http.Handler {
 		if r.Host != a.host || (r.URL.Path != "/" && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Klass")), []byte(a.token)) != 1) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
+		}
+		if r.URL.Path != "/api/upload" { // тело читаем до ответа: иначе Windows может оборвать соединение раньше него
+			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+			if err != nil {
+				http.Error(w, `{"error":"слишком большой запрос"}`, http.StatusRequestEntityTooLarge)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(b))
 		}
 		if n := strings.TrimPrefix(r.URL.Path, "/api/"); r.URL.Path != "/" && a.me() == nil && !slices.Contains(beforeLogin, n) {
 			http.Error(w, `{"error":"нужен вход"}`, http.StatusUnauthorized)
