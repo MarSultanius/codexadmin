@@ -9,30 +9,25 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"klass/slices"
 )
 
-// Template — сценарий урока. Правка сценария не меняет уже идущий урок.
+// Template — общие правила класса, действуют постоянно.
 type Template struct {
-	Name      string   `json:"name"`
-	Minutes   int      `json:"minutes"`
-	Strict    bool     `json:"strict"`
-	NetOff    bool     `json:"netoff"`
-	AppsOnly  bool     `json:"appsonly"`
-	NoClip    bool     `json:"noclip"`
-	NoUSB     bool     `json:"nousb"`
-	NoDown    bool     `json:"nodown"`
-	NoExt     bool     `json:"noext"`
-	MaxTabs   int      `json:"maxtabs"`
-	Attention bool     `json:"attention"`
-	Allow     []string `json:"allow"` // сайты, открытые в строгом режиме и поверх категорий
-	Block     []string `json:"block"`
-	Cats      []string `json:"cats"` // запрещённые категории
-	Apps      []string `json:"apps"` // запрещённые или, при AppsOnly, единственно разрешённые
-	Open      []string `json:"open"` // ссылки, которые откроет «Подготовить класс»
-	Launch    []string `json:"launch"`
+	Name     string   `json:"name"`
+	Strict   bool     `json:"strict"`
+	NetOff   bool     `json:"netoff"`
+	AppsOnly bool     `json:"appsonly"`
+	NoClip   bool     `json:"noclip"`
+	NoUSB    bool     `json:"nousb"`
+	NoDown   bool     `json:"nodown"`
+	NoExt    bool     `json:"noext"`
+	MaxTabs  int      `json:"maxtabs"`
+	Allow    []string `json:"allow"` // сайты, открытые в строгом режиме и поверх категорий
+	Block    []string `json:"block"`
+	Cats     []string `json:"cats"` // запрещённые категории
+	Apps     []string `json:"apps"` // запрещённые или, при AppsOnly, единственно разрешённые
 }
 
 type Category struct {
@@ -40,39 +35,27 @@ type Category struct {
 	Sites []string `json:"sites"`
 }
 
-type Group struct {
-	Name     string         `json:"name"`
-	Students map[int]string `json:"students"`
-	Template string         `json:"template"`
-	Days     []int          `json:"days"` // 1 — понедельник
-	Time     string         `json:"time"`
-}
-
 type Config struct {
-	Templates []Template `json:"templates"`
+	Templates []Template `json:"templates"` // ровно один, classRules
 	Cats      []Category `json:"cats"`
-	Groups    []Group    `json:"groups"`
 	Phrases   []string   `json:"phrases"`
-	Active    string     `json:"active"` // выбранная группа
-	Absent    []int      `json:"absent"`
 	Order     []int      `json:"order"` // расположение мест на экране
 }
 
+const classRules, gamesCat = "Класс", "Игры"
+
+// *слово* закрывает любой сайт с этим словом в имени: перечислить все игровые сайты нельзя.
+var gameSites = strings.Fields(`
+*games* *igry* *igri* *igrat-* *igrok* *igroutk* *chess* *shahmat* *shakhmat* *shashki* *checkers* *draughts* *solitaire* *sudoku* *tetris* *minesweeper* *roblox* *minecraft* *fortnite* *casino* *unblocked*
+poki.com friv.com y8.com kizi.com miniclip.com kongregate.com newgrounds.com itch.io gamejolt.com gamepix.com gameflare.com playhop.com now.gg crazygames.com igroutka.ru
+steampowered.com steamcommunity.com epicgames.com battle.net blizzard.com leagueoflegends.com playvalorant.com ea.com supercell.com brawlstars.com worldoftanks.eu tanki.su lesta.ru play.geforcenow.com
+lichess.org lidraughts.org playok.com boardgamearena.com flyordie.com gambler.ru cardgames.io solitaired.com solitr.com
+agar.io slither.io diep.io krunker.io paper-io.com hole-io.com surviv.io zombsroyale.io shellshock.io skribbl.io gartic.io garticphone.com 1v1.lol narrow.one smashkarts.io ev.io moomoo.io mope.io wings.io littlebigsnake.com
+tetr.io jstris.jezevec10.com 2048game.com play2048.co geoguessr.com`)
+
 func defaultConfig() Config {
-	hard := []string{"Искусственный интеллект", "Решебники", "Калькуляторы", "Поисковики", "Социальные сети", "Видео", "Игры", "Мессенджеры", "Развлечения", "Переводчики", "Облачные хранилища"}
-	fun := []string{"Социальные сети", "Игры", "Развлечения"}
-	games := []string{"steam", "roblox", "minecraft", "solitaire", "epic"}
 	return Config{
-		Templates: []Template{
-			{Name: "Свободный урок", Minutes: 45},
-			{Name: "Объяснение", Minutes: 15, Attention: true, Cats: fun, Apps: games},
-			{Name: "Практика", Minutes: 45, Cats: append([]string{"Мессенджеры", "Видео"}, fun...), Apps: append([]string{"discord", "telegram", "whatsapp"}, games...)},
-			{Name: "Программирование", Minutes: 60, Cats: append([]string{"Мессенджеры", "Видео"}, fun...), Apps: append([]string{"discord", "telegram", "whatsapp"}, games...), Launch: []string{"Visual Studio Code"}},
-			{Name: "Математика", Minutes: 45, Cats: append([]string{"Калькуляторы", "Решебники", "Искусственный интеллект", "Мессенджеры", "Видео"}, fun...), Apps: append([]string{"calc", "excel"}, games...)},
-			{Name: "Контрольная", Minutes: 60, Strict: true, NoUSB: true, NoDown: true, NoExt: true, Cats: hard, Apps: append([]string{"calc", "excel", "cmd", "discord", "telegram", "whatsapp"}, games...)},
-			{Name: "Экзамен", Minutes: 60, Strict: true, AppsOnly: true, NoClip: true, NoUSB: true, NoDown: true, NoExt: true, Apps: []string{"edge", "chrome", "firefox", "yandex"}},
-			{Name: "Работа в группах", Minutes: 45, Cats: fun, Apps: games},
-		},
+		Templates: []Template{{Name: classRules, Cats: []string{gamesCat}, Allow: []string{"blockly.games"}}}, // учебные задания Blockly, не игры
 		Cats: []Category{
 			{"Искусственный интеллект", []string{"chatgpt.com", "openai.com", "gemini.google.com", "aistudio.google.com", "deepseek.com", "claude.ai", "copilot.microsoft.com", "perplexity.ai", "poe.com", "grok.com", "giga.chat", "alice.yandex.ru", "you.com", "character.ai"}},
 			{"Решебники", []string{"gdz.ru", "reshak.ru", "megaresheba.ru", "znanija.com", "brainly.com", "photomath.com", "euroki.org", "gdzputina.fun", "otvet.mail.ru"}},
@@ -80,7 +63,7 @@ func defaultConfig() Config {
 			{"Поисковики", []string{"google.com", "google.kz", "google.ru", "bing.com", "yandex.ru", "yandex.kz", "yandex.com", "ya.ru", "duckduckgo.com", "search.yahoo.com", "go.mail.ru"}},
 			{"Социальные сети", []string{"instagram.com", "tiktok.com", "vk.com", "vk.ru", "facebook.com", "x.com", "twitter.com", "ok.ru", "threads.net", "pinterest.com", "snapchat.com", "reddit.com"}},
 			{"Видео", []string{"youtube.com", "youtu.be", "rutube.ru", "vkvideo.ru", "twitch.tv", "vimeo.com", "dailymotion.com", "dzen.ru"}},
-			{"Игры", []string{"roblox.com", "poki.com", "crazygames.com", "friv.com", "y8.com", "igroutka.ru", "steampowered.com", "epicgames.com", "miniclip.com", "minecraft.net", "chess.com"}},
+			{gamesCat, gameSites},
 			{"Мессенджеры", []string{"web.telegram.org", "telegram.org", "t.me", "web.whatsapp.com", "whatsapp.com", "discord.com", "messenger.com", "viber.com"}},
 			{"Развлечения", []string{"netflix.com", "spotify.com", "music.yandex.ru", "music.yandex.kz", "kinopoisk.ru", "ivi.ru", "9gag.com", "pikabu.ru", "soundcloud.com"}},
 			{"Облачные хранилища", []string{"drive.google.com", "disk.yandex.ru", "disk.yandex.kz", "dropbox.com", "onedrive.live.com", "cloud.mail.ru", "mega.nz", "icloud.com"}},
@@ -98,6 +81,11 @@ func siteTarget(s string) (match, target string, err error) {
 	s = strings.TrimSpace(s)
 	for _, p := range []string{"https://", "http://"} {
 		s = strings.TrimPrefix(s, p)
+	}
+	if len(s) > 2 && s[0] == '*' && s[len(s)-1] == '*' {
+		target = strings.ToLower(s[1 : len(s)-1])
+		_, err = siteRegex("word", target)
+		return "word", target, err
 	}
 	host, rest, _ := strings.Cut(s, "/")
 	host, rest = strings.ToLower(host), strings.TrimRight(rest, "/")
@@ -124,24 +112,6 @@ func (c *Config) cat(name string) *Category {
 	return nil
 }
 
-func (c *Config) template(name string) *Template {
-	for i := range c.Templates {
-		if c.Templates[i].Name == name {
-			return &c.Templates[i]
-		}
-	}
-	return nil
-}
-
-func (c *Config) group(name string) *Group {
-	for i := range c.Groups {
-		if c.Groups[i].Name == name {
-			return &c.Groups[i]
-		}
-	}
-	return nil
-}
-
 // rules разворачивает сценарий в правила для всего класса.
 func (c *Config) rules(t Template) ([]TRule, error) {
 	var out []TRule
@@ -163,13 +133,13 @@ func (c *Config) rules(t Template) ([]TRule, error) {
 			if allowed := slices.Contains(t.Allow, s) || slices.Contains(t.Allow, target); allowed && m == "domain" {
 				continue // сайт задания сильнее категории
 			}
-			if err := site(s, "block", n, n+": запрещено на уроке"); err != nil {
+			if err := site(s, "block", n, n+": запрещено"); err != nil {
 				return nil, err
 			}
 		}
 	}
 	for _, s := range t.Block {
-		if err := site(s, "block", t.Name, "Запрещено на уроке"); err != nil {
+		if err := site(s, "block", t.Name, "Запрещено преподавателем"); err != nil {
 			return nil, err
 		}
 	}
@@ -186,7 +156,7 @@ func (c *Config) rules(t Template) ([]TRule, error) {
 		}
 	}
 	for _, a := range t.Apps {
-		e, why := "block", "Запрещено на уроке"
+		e, why := "block", "Запрещено преподавателем"
 		if t.AppsOnly {
 			e, why = "allow", ""
 		}
@@ -196,6 +166,9 @@ func (c *Config) rules(t Template) ([]TRule, error) {
 }
 
 func (c *Config) validate() error {
+	if len(c.Templates) != 1 || c.Templates[0].Name != classRules { // копия настроек версии 0.3
+		c.Templates = defaultConfig().Templates
+	}
 	seen := map[string]bool{}
 	name := func(kind, n string) error {
 		if n = strings.TrimSpace(n); n == "" || len(n) > 120 {
@@ -207,7 +180,7 @@ func (c *Config) validate() error {
 		seen[kind+n] = true
 		return nil
 	}
-	if len(c.Templates) > 100 || len(c.Cats) > 100 || len(c.Groups) > 200 || len(c.Phrases) > 100 {
+	if len(c.Templates) > 100 || len(c.Cats) > 100 || len(c.Phrases) > 100 {
 		return errors.New("слишком много записей")
 	}
 	for _, k := range c.Cats {
@@ -227,9 +200,6 @@ func (c *Config) validate() error {
 		if err := name("Сценарий", t.Name); err != nil {
 			return err
 		}
-		if t.Minutes < 1 || t.Minutes > 600 {
-			return fmt.Errorf("«%s»: длительность от 1 до 600 минут", t.Name)
-		}
 		if t.MaxTabs < 0 || t.MaxTabs > 50 {
 			return fmt.Errorf("«%s»: вкладок от 1 до 50", t.Name)
 		}
@@ -244,25 +214,6 @@ func (c *Config) validate() error {
 		if t.AppsOnly && len(t.Apps) == 0 {
 			return fmt.Errorf("«%s»: выберите хотя бы одну разрешённую программу", t.Name)
 		}
-		for _, u := range t.Open {
-			if !strings.HasPrefix(u, "https://") {
-				return fmt.Errorf("«%s»: материалы открываются только по https://", t.Name)
-			}
-		}
-	}
-	for _, g := range c.Groups {
-		if err := name("Группа", g.Name); err != nil {
-			return err
-		}
-		if g.Template != "" && c.template(g.Template) == nil {
-			return fmt.Errorf("«%s»: нет сценария «%s»", g.Name, g.Template)
-		}
-		if _, err := time.Parse("15:04", g.Time); g.Time != "" && err != nil {
-			return fmt.Errorf("«%s»: время в виде 10:00", g.Name)
-		}
-	}
-	if c.Active != "" && c.group(c.Active) == nil {
-		c.Active = ""
 	}
 	o := slices.Clone(c.Order)
 	slices.Sort(o)

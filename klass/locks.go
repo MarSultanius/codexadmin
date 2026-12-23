@@ -35,7 +35,7 @@ var chromiumKeys = []string{`Google\Chrome`, `Microsoft\Edge`, `YandexBrowser`, 
 
 func lockList(l *Lesson, ext string) []regVal {
 	var out []regVal
-	if l == nil || l.Break {
+	if l == nil {
 		return out
 	}
 	if l.NoUSB {

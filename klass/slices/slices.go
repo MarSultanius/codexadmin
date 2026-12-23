@@ -11,6 +11,14 @@ func Contains[T comparable](s []T, v T) bool {
 	}
 	return false
 }
+func ContainsFunc[T any](s []T, f func(T) bool) bool {
+	for _, x := range s {
+		if f(x) {
+			return true
+		}
+	}
+	return false
+}
 func Clone[T any](s []T) []T { return append([]T(nil), s...) }
 func DeleteFunc[T any](s []T, del func(T) bool) []T {
 	out := s[:0]

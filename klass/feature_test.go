@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,54 +41,100 @@ func TestDefaultsAndRoles(t *testing.T) {
 	}
 }
 
-func TestScenarioUndoExtra(t *testing.T) {
+func TestClassRules(t *testing.T) {
 	t.Parallel()
 	c := newRig(t).c
-	math := *c.st.Cfg.template("Математика")
-	math.Allow = []string{"desmos.com"} // сайт задания сильнее категории
-	if err := c.start(math, false); err != nil {
+	// Настройки версии 0.3 с идущим уроком: класс открывается, свои сайты в «Играх» остаются.
+	c.st.Lesson = &Lesson{ID: "old", Ends: 1}
+	c.st.Cfg = Config{Templates: []Template{{Name: "Практика"}}, Cats: []Category{{gamesCat, []string{"own.example"}}, {"Видео", []string{"youtube.com"}}}}
+	if err := c.openClass(); err != nil {
 		t.Fatal(err)
 	}
 	open := func(host string) bool {
 		p := c.policyFor(1)
 		return decideHost(p.webRules(nowMs()), p.active(nowMs()), host, false) == nil
 	}
-	if open("chatgpt.com") || open("www.photomath.com") || !open("www.desmos.com") || !open("example.org") {
-		t.Fatal("категории")
+	for _, h := range []string{"own.example", "www.chess.com", "lichess.org", "shashki.online", "poki.com", "www.crazygames.com", "app-1.games.s3.yandex.net", "igry-na-dvoih.ru", "create.roblox.com"} {
+		if open(h) {
+			t.Error("игра открыта:", h)
+		}
+	}
+	for _, h := range []string{"scratch.mit.edu", "blockly.games", "www.pygame.org", "code.org", "codecombat.com", "github.com", "youtube.com", "www.google.com", "immigration.gov"} {
+		if !open(h) {
+			t.Error("учебный сайт закрыт:", h)
+		}
 	}
 	if err := c.addRule(TRule{Rule: Rule{Kind: "site", Effect: "block", Match: "domain", Target: "example.org"}, Seats: []int{1}}, 0); err != nil {
 		t.Fatal(err)
 	}
-	if open("example.org") {
-		t.Fatal("личный запрет")
-	}
-	ends := c.st.Lesson.Ends
-	if err := c.start(*c.st.Cfg.template("Свободный урок"), true); err != nil {
+	if err := c.addCat("Видео", []int{1}, 5); err != nil {
 		t.Fatal(err)
 	}
-	if !open("chatgpt.com") || open("example.org") || c.st.Lesson.Ends != ends {
-		t.Fatal("смена сценария должна сохранить время и личные правила")
+	id := c.st.Lesson.ID
+	if err := c.setRules(Template{}); err != nil {
+		t.Fatal(err)
 	}
-	if err := c.undoLast(); err != nil || open("chatgpt.com") {
+	if !open("poki.com") || open("example.org") || open("youtube.com") || c.st.Lesson.ID != id {
+		t.Fatal("общие правила меняются, правила места остаются")
+	}
+	// Истёкшее правило убирает tick.
+	c.mu.Lock()
+	for i := range c.st.Rules {
+		if c.st.Rules[i].Until != 0 {
+			c.st.Rules[i].Until = 1
+		}
+	}
+	c.mu.Unlock()
+	eventually(t, "чистка", func() bool { c.mu.Lock(); defer c.mu.Unlock(); return len(c.st.Rules) == 1 })
+	if err := c.addRule(ban(1), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.undoLast(); err != nil || c.undoLast() == nil || len(c.st.Rules) != 1 {
 		t.Fatal("отмена", err)
 	}
-	if c.undoLast() == nil {
-		t.Fatal("отменено дважды")
+	// Копия настроек без общих правил не ломает класс.
+	x := Config{Templates: []Template{{Name: "Практика"}}}
+	if err := x.validate(); err == nil {
+		t.Fatal("нет категории «Игры», а настройки приняты")
 	}
-	c.setBreak(true)
-	if !open("chatgpt.com") {
-		t.Fatal("перемена")
+	// Ноутбук с версией 0.3 обновится, только если урок у него не идёт.
+	c.mu.Lock()
+	c.conns[2] = &conn{state: State{Client: "0.3"}}
+	c.conns[3] = &conn{state: State{Client: "0.4"}}
+	p2, p3 := c.policyFor(2), c.policyFor(3)
+	delete(c.conns, 2)
+	delete(c.conns, 3)
+	c.mu.Unlock()
+	if p2.Lesson != nil || p3.Lesson == nil {
+		t.Fatal("урок для старой и новой версии")
 	}
-	c.setBreak(false)
-	if err := c.extra(2, 10); err != nil || c.policyFor(2).Lesson.Ends != ends+600000 || c.policyFor(1).Lesson.Ends != ends {
-		t.Fatal("дополнительное время", err)
+}
+
+func TestSetLang(t *testing.T) { // окно переходит на другой язык клавиатуры
+	win, tid := make(chan uintptr), uintptr(0)
+	go func() {
+		runtime.LockOSThread()
+		h := call(u32, "CreateWindowExW", 0, u16("STATIC"), 0, 0, 0, 0, 1, 1, 0, 0, 0, 0)
+		tid = call(k32, "GetCurrentThreadId")
+		win <- h
+		pumpMessages(h)
+	}()
+	h := <-win
+	was := call(u32, "GetKeyboardLayout", tid) & 0xFFFF
+	want := uintptr(0x419)
+	if was == want {
+		want = 0x409
 	}
+	setLang(h, want)
+	eventually(t, "смена языка", func() bool { return call(u32, "GetKeyboardLayout", tid)&0xFFFF == want })
+	setLang(h, was)
+	eventually(t, "прежний язык", func() bool { return call(u32, "GetKeyboardLayout", tid)&0xFFFF == was })
 }
 
 func TestNetOff(t *testing.T) {
 	t.Parallel()
 	c := newRig(t).c
-	if err := c.start(Template{Name: "Тест", Minutes: 5, NetOff: true, Allow: []string{"example.org"}}, false); err != nil {
+	if err := c.setRules(Template{NetOff: true, Allow: []string{"example.org"}}); err != nil {
 		t.Fatal(err)
 	}
 	p := c.policyFor(1)

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Rule — одно правило доступа. Until: Unix мс, 0 — до конца урока.
+// Rule — одно правило доступа. Until: Unix мс, 0 — пока преподаватель не отменит.
 type Rule struct {
 	ID     string `json:"id"`
 	Kind   string `json:"kind"`   // site | app
@@ -21,6 +21,7 @@ type Rule struct {
 	Cat    string `json:"cat,omitempty"` // категория или сценарий, из которого создано правило
 }
 
+// Lesson — открытый класс: он идёт постоянно, время урока преподаватель не задаёт.
 type Lesson struct {
 	ID       string `json:"id"`
 	Profile  string `json:"profile"`
@@ -34,7 +35,6 @@ type Lesson struct {
 	NoDown   bool   `json:"nodown"`   // загрузка файлов из браузера закрыта
 	NoExt    bool   `json:"noext"`    // расширения браузера закрыты
 	MaxTabs  int    `json:"maxtabs"`  // 0 — без ограничения
-	Break    bool   `json:"break"`    // перемена: ограничения приостановлены
 }
 
 // Policy — полный снимок правил одного места. Передаётся целиком, поэтому
@@ -62,7 +62,15 @@ type WebRule struct {
 var scopePrio = map[string]int{"lesson": 1, "group": 2, "seat": 3, "base": 5}
 var hostRe = regexp.MustCompile(`^([a-z0-9_]([a-z0-9_-]*[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$`)
 
+var wordRe = regexp.MustCompile(`^[a-z0-9-]{4,30}$`)
+
 func siteRegex(match, target string) (string, error) {
+	if match == "word" { // часть имени сайта, в списках пишется *слово*
+		if !wordRe.MatchString(target) {
+			return "", errors.New("слово в адресе: от 4 латинских букв и цифр")
+		}
+		return `^https?://([^/?#]*@)?[^/?#@]*` + target + `[^/?#@]*([/?#]|$)`, nil
+	}
 	host, path, hasPath := strings.Cut(target, "/")
 	if len(host) > 253 || !hostRe.MatchString(host) {
 		return "", errors.New("неверный адрес сайта")
@@ -117,7 +125,7 @@ func (p *Policy) lessonActive(now int64) bool { return p.Lesson != nil && now < 
 // Базовые правила организации исключением не снимаются.
 func (p *Policy) active(now int64) []Rule {
 	live := func(r Rule) bool {
-		return r.Scope == "base" || (p.lessonActive(now) && !p.Lesson.Break && (r.Until == 0 || now < r.Until))
+		return r.Scope == "base" || (p.lessonActive(now) && (r.Until == 0 || now < r.Until))
 	}
 	off := map[string]bool{}
 	for _, r := range p.Rules {
@@ -130,9 +138,6 @@ func (p *Policy) active(now int64) []Rule {
 		if r.Effect == "except" || !live(r) || (off[r.ID] && r.Scope != "base") {
 			continue
 		}
-		if r.Until == 0 && p.Lesson != nil {
-			r.Until = p.Lesson.Ends
-		}
 		out = append(out, r)
 	}
 	return out
@@ -142,6 +147,9 @@ func rulePrio(r Rule) int { // при равном уровне запрет с�
 	n := scopePrio[r.Scope]*2 + 1
 	if r.Effect == "block" {
 		n++
+	}
+	if r.Match == "word" { // слово захватывает и лишнее, поэтому разрешённый сайт сильнее
+		n = scopePrio[r.Scope] * 2
 	}
 	return n
 }
@@ -158,12 +166,12 @@ func (p *Policy) webRules(now int64) []WebRule {
 		}
 		out = append(out, WebRule{r.ID, rulePrio(r), r.Effect == "block", rx, r.Until, r.Reason, r.Scope, compiled(rx)})
 	}
-	if p.lessonActive(now) && !p.Lesson.Break && (p.Lesson.Strict || p.Lesson.NetOff) {
+	if p.lessonActive(now) && (p.Lesson.Strict || p.Lesson.NetOff) {
 		// Захватываем адрес до конца хоста: он нужен странице отказа.
 		rx := `^https?://[^/?#]*`
-		w := WebRule{"strict", 1, true, rx, p.Lesson.Ends, "Открыты только сайты задания", "lesson", compiled(rx)}
+		w := WebRule{"strict", 1, true, rx, 0, "Открыты только сайты задания", "lesson", compiled(rx)}
 		if p.Lesson.NetOff {
-			w.Prio, w.Reason = 99, "Интернет на этом уроке закрыт"
+			w.Prio, w.Reason = 99, "Интернет сейчас закрыт"
 		}
 		out = append(out, w)
 	}

@@ -5,7 +5,7 @@ try { const u = new URL(location.hash.slice(1)); if (/^https?:$/.test(u.protocol
 $('host').textContent = url ? url.hostname : '';
 $('reason').textContent = q.get('reason') || 'Решение преподавателя';
 const until = Number(q.get('until'));
-$('until').textContent = until ? 'в ' + new Date(until).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }) : 'решает администратор';
+$('until').textContent = until ? 'в ' + new Date(until).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }) : 'когда разрешит преподаватель';
 let open = false;
 $('ask').onclick = async () => {
   if (open) return location.replace(url.href);

@@ -33,7 +33,7 @@ type extState struct {
 
 // maxTabs — действующий предел вкладок. Под c.mu.
 func (c *Client) maxTabs() int {
-	if l := c.pol.Lesson; c.pol.lessonActive(nowMs()) && !l.Break {
+	if l := c.pol.Lesson; c.pol.lessonActive(nowMs()) {
 		return l.MaxTabs
 	}
 	return 0
@@ -173,7 +173,7 @@ func (c *Client) extHandler() http.Handler {
 		a, max := c.agent, c.maxTabs()
 		c.mu.Unlock()
 		if a != nil && max > 0 {
-			a.send(Msg{T: "note", Text: "На этом уроке открыто не больше вкладок: " + strconv.Itoa(max)})
+			a.send(Msg{T: "note", Text: "Можно открыть не больше вкладок: " + strconv.Itoa(max)})
 		}
 		return struct{}{}, nil
 	})

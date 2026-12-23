@@ -88,7 +88,7 @@ func (c *Client) proxyHandler() http.Handler {
 			c.siteBlocked(host, ban)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusForbidden)
-			io.WriteString(w, "<!doctype html><meta charset=utf-8><title>Сайт закрыт</title><body style='font:20px Segoe UI;margin:10vh 8vw;background:#f3f1ea;color:#1d2a26'><h1>Сайт закрыт на время урока</h1><p>Попросить доступ можно через полоску урока внизу экрана.")
+			io.WriteString(w, "<!doctype html><meta charset=utf-8><title>Сайт закрыт</title><body style='font:20px Segoe UI;margin:10vh 8vw;background:#f3f1ea;color:#1d2a26'><h1>Сайт закрыт преподавателем</h1><p>Попросить доступ можно через полоску внизу экрана.")
 			return
 		}
 		if r.Method == http.MethodConnect {
@@ -302,8 +302,8 @@ func (c *Client) syncNet() {
 	}
 	c.mu.Lock()
 	want := c.wantNet()
-	off := want && c.pol.Lesson != nil && c.pol.Lesson.NetOff && !c.pol.Lesson.Break
-	sid := c.sid
+	off := want && c.pol.Lesson != nil && c.pol.Lesson.NetOff
+	sid, ready := c.sid, c.ainfo.Proxy
 	c.mu.Unlock()
 	n := &c.net
 	n.fwMu.Lock()
@@ -340,6 +340,9 @@ func (c *Client) syncNet() {
 		} else {
 			n.fwOff = true
 		}
+	}
+	if !ready && len(n.fw) == 0 { // пока браузеры не переведены на фильтр, прямой выход закрывать рано: ученик останется без интернета
+		return
 	}
 	for _, p := range append(browserPaths(sid), c.apps.browserFiles()...) {
 		if slices.Contains(n.fw, p) {

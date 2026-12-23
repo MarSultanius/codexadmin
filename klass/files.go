@@ -355,14 +355,5 @@ func (c *Coord) collectDir() (string, error) {
 	if testDesktop != "" {
 		d = testDesktop
 	}
-	c.mu.Lock()
-	n := c.st.Cfg.Active
-	if c.st.Lesson != nil {
-		n = strings.TrimSpace(n + " " + c.st.Lesson.Profile)
-	}
-	c.mu.Unlock()
-	if n = strings.Trim(notName.ReplaceAllString(n, " "), ". "); n == "" {
-		n = "Без урока"
-	}
-	return filepath.Join(d, "Работы учеников", time.Now().Format("2006-01-02"), n), nil
+	return filepath.Join(d, "Работы учеников", time.Now().Format("2006-01-02")), nil
 }

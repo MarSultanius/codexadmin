@@ -11,7 +11,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -102,15 +101,12 @@ func startClient(dir string, dev bool, stop chan struct{}) (*Client, error) {
 	return c, nil
 }
 
-// superviseAgent держит компонент ровно в сеансе учебной учётной записи.
+// superviseAgent держит компонент в сеансе того, кто сейчас вошёл в Windows, под любой записью.
 func (c *Client) superviseAgent(dev bool, stop <-chan struct{}) {
 	for {
 		var tok windows.Token
 		sid := windows.WTSGetActiveConsoleSessionId()
-		ok := dev
-		if !dev && sid != 0xFFFFFFFF && windows.WTSQueryUserToken(sid, &tok) == nil {
-			ok = strings.EqualFold(tokenUser(tok), c.cfg.Student)
-		}
+		ok := dev || (sid != 0xFFFFFFFF && windows.WTSQueryUserToken(sid, &tok) == nil)
 		if ok {
 			if !dev {
 				c.apps.setSession(sid)
@@ -203,18 +199,6 @@ func tokenSID(t windows.Token) string {
 	return u.User.Sid.String()
 }
 
-func tokenUser(t windows.Token) string {
-	u, err := t.GetTokenUser()
-	if err != nil {
-		return ""
-	}
-	name, _, _, err := u.User.Sid.LookupAccount("")
-	if err != nil {
-		return ""
-	}
-	return name
-}
-
 // ---- установка ----
 
 const edgeKey = `SOFTWARE\Policies\Microsoft\Edge`
@@ -227,39 +211,9 @@ type savedSettings struct {
 	Force  string             // имя добавленного значения ExtensionInstallForcelist
 }
 
-type account struct {
-	Name  string
-	Admin bool
-}
-
-// localAccounts — включённые местные учётные записи.
-func localAccounts() ([]account, error) {
-	type info struct { // USER_INFO_1
-		Name, Password *uint16
-		Age, Priv      uint32
-		Home, Comment  *uint16
-		Flags          uint32
-		Script         *uint16
-	}
-	net := windows.NewLazySystemDLL("netapi32.dll")
-	var buf unsafe.Pointer
-	var n, total uint32
-	if e := call(net, "NetUserEnum", 0, 1, 2, uintptr(unsafe.Pointer(&buf)), ^uintptr(0), uintptr(unsafe.Pointer(&n)), uintptr(unsafe.Pointer(&total)), 0); e != 0 {
-		return nil, fmt.Errorf("список учётных записей: %w", syscall.Errno(e))
-	}
-	defer call(net, "NetApiBufferFree", uintptr(buf))
-	var out []account
-	for _, u := range unsafe.Slice((*info)(buf), n) {
-		if u.Flags&2 == 0 && u.Priv != 0 {
-			out = append(out, account{windows.UTF16PtrToString(u.Name), u.Priv == 2})
-		}
-	}
-	return out, nil
-}
-
 func installed() bool { return fileExists(filepath.Join(clientDir(), "client.dat")) }
 
-func install(server, code, ext string, student account, seat int) (int, error) {
+func install(server, code, ext string, seat int) (int, error) {
 	if installed() {
 		return 0, errors.New("программа уже установлена")
 	}
@@ -280,7 +234,7 @@ func install(server, code, ext string, student account, seat int) (int, error) {
 	if err != nil {
 		return undo(fmt.Errorf("привязка: %w", err))
 	}
-	cfg.Student, cfg.Admin, cfg.ExtID, cfg.Net = student.Name, student.Admin, devExtID, true
+	cfg.ExtID, cfg.Net = devExtID, true
 	if ext != "" {
 		cfg.ExtID = ext
 	}
@@ -300,8 +254,8 @@ func install(server, code, ext string, student account, seat int) (int, error) {
 		return undo(err)
 	}
 	defer m.Disconnect()
-	s, err := m.CreateService(svcName, studentExe(), mgr.Config{StartType: mgr.StartAutomatic, DisplayName: "Класс: правила урока",
-		Description: "Применяет правила урока на учебном ноутбуке. Экран доступен преподавателю только во время урока."}, "service")
+	s, err := m.CreateService(svcName, studentExe(), mgr.Config{StartType: mgr.StartAutomatic, DisplayName: "Класс: ноутбук ученика",
+		Description: "Показывает экран учебного ноутбука преподавателю и применяет его правила. Когда экран виден, внизу есть полоска."}, "service")
 	if err != nil {
 		return undo(err)
 	}
@@ -533,7 +487,7 @@ func uninstall() error {
 		return fmt.Errorf("брандмауэр: %w", err)
 	}
 	if err = restoreLocks(clientDir()); err != nil {
-		return fmt.Errorf("запреты урока не сняты, папка данных сохранена: %w", err)
+		return fmt.Errorf("запреты не сняты, папка данных сохранена: %w", err)
 	}
 	if err = touchOn(clientDir()); err != nil {
 		return fmt.Errorf("сенсорный экран не включён, папка данных сохранена: %w", err)

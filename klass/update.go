@@ -59,12 +59,6 @@ func newer(a, b string) bool {
 // takeUpdate принимает части новой программы. Файл заменяется только после проверки подписи.
 func (c *Client) takeUpdate(a map[string]string) Ack {
 	rej := func(s string) Ack { return Ack{Status: stRejected, Reason: s} }
-	c.mu.Lock()
-	busy := c.pol.Lesson != nil
-	c.mu.Unlock()
-	if busy {
-		return rej("идёт урок")
-	}
 	if !c.cfg.Net {
 		return rej("в режиме разработки программа не обновляется")
 	}

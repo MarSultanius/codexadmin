@@ -52,18 +52,15 @@ func elevate(args string) error {
 // ---- мастер ученика ----
 
 type wizard struct {
-	win, info            uintptr
-	code, seat, who, srv uintptr
-	buttons              map[uintptr]func()
-	busy                 bool
-	font                 uintptr
-	us                   []account
-	inst                 bool
+	win, info       uintptr
+	code, seat, srv uintptr
+	buttons         map[uintptr]func()
+	busy            bool
+	font            uintptr
+	inst            bool
 }
 
 var wz = &wizard{buttons: map[uintptr]func(){}}
-
-const newStudent = "Создать запись «Ученик» без пароля и без прав администратора"
 
 // setupStudent открывается двойным щелчком: права администратора, код рядом с программой и установка без вопросов.
 func setupStudent() error {
@@ -74,40 +71,6 @@ func setupStudent() error {
 		return nil
 	}
 	return wz.run()
-}
-
-// pickStudent выбирает учётную запись учеников. sure — выбор однозначен и спрашивать не нужно.
-func pickStudent(us []account, active string) (i int, sure bool) {
-	plain, at := 0, -1
-	for k, u := range us {
-		if strings.EqualFold(u.Name, active) {
-			at = k
-		}
-		if !u.Admin {
-			plain++
-		}
-	}
-	if at >= 0 && (!us[at].Admin || plain == 0) {
-		return at, true
-	}
-	for k, u := range us {
-		if !u.Admin {
-			return k, false
-		}
-	}
-	return at, false
-}
-
-// activeUser — кто сейчас вошёл в Windows. Права администратора могли дать под другой записью.
-func activeUser() string {
-	var p *uint16
-	var n uint32
-	w := windows.NewLazySystemDLL("wtsapi32.dll")
-	if call(w, "WTSQuerySessionInformationW", 0, uintptr(windows.WTSGetActiveConsoleSessionId()), 5, uintptr(unsafe.Pointer(&p)), uintptr(unsafe.Pointer(&n))) == 0 || p == nil {
-		return ""
-	}
-	defer call(w, "WTSFreeMemory", uintptr(unsafe.Pointer(p)))
-	return windows.UTF16PtrToString(p)
 }
 
 func codeBeside() string {
@@ -199,7 +162,9 @@ func (z *wizard) build() bool {
 		z.button("Обновить", true, 24, 260, 150, func() {
 			z.job("Обновляем", update, "Готово. Установлена версия "+version+".")
 		})
-		z.button("Снять правила", false, 186, 260, 150, func() { z.job("Снимаем правила", releaseLocal, "Правила урока сняты.") })
+		z.button("Снять правила", false, 186, 260, 150, func() {
+			z.job("Снимаем правила", releaseLocal, "Правила сняты. При связи с преподавателем они вернутся.")
+		})
 		z.button("Удалить", false, 348, 260, 150, func() {
 			if call(u32, "MessageBoxW", z.win, u16("Удалить программу с этого ноутбука?"), u16("Класс"), 0x24) == 6 {
 				z.job("Удаляем", uninstall, "Программа удалена, прежние настройки возвращены.")
@@ -218,43 +183,14 @@ func (z *wizard) build() bool {
 	call(u32, "SendMessageW", z.seat, 0x14E, 0, 0)
 	z.child("STATIC", "Адрес преподавателя, если не найдётся сам", 0, 184, 82, 340, 22)
 	z.srv = z.child("EDIT", "", edit, 184, 106, 340, 28)
-	z.child("STATIC", "Под какой записью Windows работают ученики", 0, 24, 148, 500, 22)
-	z.who = z.child("COMBOBOX", "", combo, 24, 172, 500, 300)
-	var err error
-	z.us, err = localAccounts()
-	active := activeUser()
-	known := false
-	for _, u := range z.us {
-		known = known || strings.EqualFold(u.Name, active)
-	}
-	if !known && active != "" { // запись домена: права администратора проверить нельзя
-		z.us = append(z.us, account{Name: active})
-	}
-	for _, u := range z.us {
-		t := u.Name
-		if u.Admin {
-			t += " (администратор)"
-		}
-		call(u32, "SendMessageW", z.who, 0x143, 0, u16(t))
-	}
-	call(u32, "SendMessageW", z.who, 0x143, 0, u16(newStudent))
-	i, sure := pickStudent(z.us, active)
-	if i < 0 {
-		i = len(z.us)
-	}
-	call(u32, "SendMessageW", z.who, 0x14E, uintptr(i), 0)
-	z.button("Установить", true, 24, 220, 160, z.start)
-	z.info = z.child("STATIC", "", 0, 24, 272, 500, 140)
+	z.button("Установить", true, 24, 156, 160, z.start)
+	z.info = z.child("STATIC", "", 0, 24, 208, 500, 140)
 	_, _, bad := parseCode(code)
 	switch {
-	case err != nil:
-		z.say(err.Error())
 	case code == "":
 		z.say("Код показывает программа преподавателя: «Меню» → «Установщик для учеников».")
-	case !sure:
-		z.say("Проверьте, под какой записью работают ученики, и нажмите «Установить».")
 	}
-	return err == nil && bad == nil && sure
+	return bad == nil
 }
 
 // job выполняет долгое действие в стороне: окно остаётся живым.
@@ -287,7 +223,6 @@ func (z *wizard) work(what string, f func() (string, error)) {
 func (z *wizard) start() {
 	code, server := textOf(z.code), textOf(z.srv)
 	seat := int(int32(call(u32, "SendMessageW", z.seat, 0x147, 0, 0)))
-	n := int(int32(call(u32, "SendMessageW", z.who, 0x147, 0, 0)))
 	z.work("Устанавливаем: ищем преподавателя, привязываем ноутбук, запускаем службу", func() (string, error) {
 		_, fp, err := parseCode(code)
 		if err != nil {
@@ -300,55 +235,11 @@ func (z *wizard) start() {
 		} else if !strings.Contains(server, ":") {
 			server += ":" + coordPort
 		}
-		u, create := account{Name: "Ученик"}, n < 0 || n >= len(z.us)
-		if !create {
-			u = z.us[n]
-		} else if err = createStudent(u.Name); err != nil {
+		if seat, err = install(server, code, "", seat); err != nil {
 			return "", err
 		}
-		if seat, err = install(server, code, "", u, seat); err != nil {
-			return "", err
-		}
-		t := fmt.Sprintf("Готово. Это место %02d, ученики работают под записью «%s».\nПрограмма запускается вместе с Windows.", seat, u.Name)
-		if create {
-			t += "\nВыйдите из системы и войдите как «Ученик»."
-		}
-		if u.Admin {
-			t += "\n\nВажно: это запись администратора, такой ученик может отключить программу. Для контрольных нужна обычная запись."
-		}
-		return t, nil
+		return fmt.Sprintf("Готово. Это место %02d. Экран виден преподавателю под любой записью Windows.\nПрограмма запускается вместе с Windows.", seat), nil
 	})
-}
-
-func createStudent(name string) error {
-	if out, err := hidden("net", "user", name, "/add", "/passwordchg:no", "/expires:never").CombinedOutput(); err != nil {
-		return fmt.Errorf("учётная запись не создана: %s", oem(out))
-	}
-	// Группу «Пользователи» находим по SID: в разных Windows она называется по-разному.
-	sid, err := windows.StringToSid("S-1-5-32-545")
-	if err != nil {
-		return err
-	}
-	g, _, _, err := sid.LookupAccount("")
-	if err != nil {
-		return err
-	}
-	hidden("net", "localgroup", g, name, "/add").Run() // обычно запись уже в группе
-	return nil
-}
-
-// oem переводит вывод консольных программ в UTF-8.
-func oem(b []byte) string {
-	if len(b) == 0 {
-		return ""
-	}
-	n := call(k32, "MultiByteToWideChar", 1, 0, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 0, 0)
-	if n == 0 {
-		return ""
-	}
-	w := make([]uint16, n)
-	call(k32, "MultiByteToWideChar", 1, 0, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), uintptr(unsafe.Pointer(&w[0])), n)
-	return strings.TrimSpace(windows.UTF16ToString(w))
 }
 
 func message(text string) {

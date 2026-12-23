@@ -355,7 +355,7 @@ func (c *Client) watchApps() {
 		}
 	}
 	l := c.pol.Lesson
-	only := l != nil && l.AppsOnly && !l.Break
+	only := l != nil && l.AppsOnly
 	if !only && len(rules) == 0 {
 		c.since = map[string]time.Time{}
 		c.mu.Unlock()
@@ -388,10 +388,7 @@ func (c *Client) watchApps() {
 	for _, w := range c.ainfo.Wins {
 		wins[w.Pid] = true
 	}
-	a, ends := c.agent, int64(0)
-	if l != nil {
-		ends = l.Ends
-	}
+	a := c.agent
 	c.mu.Unlock()
 
 	ask, still := map[string][]uint32{}, map[string]bool{}
@@ -405,7 +402,7 @@ func (c *Client) watchApps() {
 			at = start[ban.ID]
 		} else if only && wins[pid] && strings.HasPrefix(p.names[0], onlyPrefix) && !p.system() && !allowedApp(rules, p) && !c.apps.childOfAllowed(rules, p) {
 			// Фоновые обновления и драйверы окон не имеют, их не трогаем.
-			ban, at = &Rule{Until: ends, Reason: "На этом уроке открыты только разрешённые программы"}, start["only"]
+			ban, at = &Rule{Reason: "Открыты только разрешённые программы"}, start["only"]
 		}
 		if ban == nil || slices.Contains(protected, p.names[0]) {
 			continue

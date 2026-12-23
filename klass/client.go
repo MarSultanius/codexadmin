@@ -15,17 +15,15 @@ import (
 	"time"
 )
 
-const version = "0.3"
+const version = "0.4"
 
 type ClientCfg struct {
 	Server        string // имя или адрес ноутбука преподавателя с портом
 	Seat          int
 	CA, Cert, Key []byte
-	Student       string // учебная учётная запись; в других сеансах агент не запускается
 	ExtID         string
 	Base          []Rule // базовые запреты организации, меняет администратор
 	Net           bool   // управлять брандмауэром, сетью и питанием; false в режиме разработки
-	Admin         bool   // ученик работает с правами администратора: защита неполная
 }
 
 // Agent — процесс в сеансе ученика: экран, ввод, индикатор.
@@ -148,8 +146,7 @@ func (c *Client) tellAgent() {
 	}
 	u := &AgentUI{Viewing: c.online && time.Since(c.viewed) < 5*time.Second}
 	if l := c.pol.Lesson; l != nil {
-		u.Lesson, u.Profile, u.Ends, u.NoClip, u.Break = true, l.Profile, l.Ends, l.NoClip, l.Break
-		u.NoUSB = l.NoUSB && !l.Break
+		u.Lesson, u.NoClip, u.NoUSB = true, l.NoClip, l.NoUSB
 	}
 	u.Proxy = c.cfg.Net && c.wantNet()
 	go c.agent.send(Msg{T: "ui", UI: u})
@@ -387,7 +384,7 @@ func (c *Client) exec(cmd Cmd) Ack {
 		return rej("повтор команды")
 	case slices.Contains(anytime, cmd.Type):
 	case l == nil || l.ID != cmd.Lesson:
-		return rej("этот урок не идёт")
+		return rej("класс переоткрыт, повторите")
 	}
 	arg := cmd.Args
 	switch cmd.Type {
@@ -439,7 +436,7 @@ func (c *Client) exec(cmd Cmd) Ack {
 		}
 	}
 	if a == nil || session != "ok" {
-		return rej("ученик не вошёл в учебную учётную запись")
+		return rej("на ноутбуке никто не вошёл в Windows")
 	}
 	wait := 6 * time.Second
 	if cmd.Type == "askShare" {
@@ -511,7 +508,7 @@ func (c *Client) state() State {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := State{Client: version, Ver: c.pol.Ver, Session: c.session, Issues: []string{}, Pending: []string{}, App: c.ainfo.App,
-		Domain: c.ext.host, Control: c.ainfo.Control, Left: c.ainfo.Left, Need: c.ainfo.Need, Asks: slices.Clone(c.asks),
+		Domain: c.ext.host, Control: c.ainfo.Control, Need: c.ainfo.Need, Asks: slices.Clone(c.asks),
 		Events: slices.Clone(c.events), Tech: c.tech, Vol: c.ainfo.Vol, Muted: c.ainfo.Muted, Mons: c.ainfo.Mons, Poll: c.ainfo.Poll, Vote: c.ainfo.Vote, Tabs: -1, Notes: []string{}, Blocked: []string{}, Sites: []string{}}
 	if c.pol.Lesson != nil {
 		s.Sites = sites
@@ -536,10 +533,7 @@ func (c *Client) state() State {
 	}
 	if c.session == "ok" {
 		if c.agent == nil || (!c.ainfo.Bar && !c.ainfo.Locked) {
-			s.Issues = append(s.Issues, "Индикатор урока не виден ученику. Перезапускается.")
-		}
-		if c.cfg.Admin {
-			s.Notes = append(s.Notes, "Ученик работает с правами администратора и может отключить программу.")
+			s.Issues = append(s.Issues, "Полоска внизу экрана ученика не видна. Перезапускается.")
 		}
 		if c.wantNet() {
 			if c.cfg.Net && !c.ainfo.Proxy && !c.ainfo.Locked {
@@ -553,7 +547,7 @@ func (c *Client) state() State {
 			}
 		}
 	}
-	if l := c.pol.Lesson; l != nil && !l.Break {
+	if l := c.pol.Lesson; l != nil {
 		if c.lockErr != "" {
 			s.Issues = append(s.Issues, c.lockErr)
 		}
@@ -637,7 +631,7 @@ func (c *Client) ask(host string) { // под c.mu
 	}
 }
 
-// Команды, которые доступны и вне урока. Экран, ввод и файлы сюда не входят.
+// Команды, которые доступны и до открытия класса. Экран, ввод и файлы сюда не входят.
 var anytime = []string{"power", "update"}
 
 func (c *Client) power(op string, cmd Cmd) Ack {

@@ -11,7 +11,8 @@ go build -o dist/klass.exe . & b=$! # для tools/check_live.py
 go build -ldflags "-H windowsgui" -o dist/testwin.exe ./tools/testwin
 go build -o dist/release.exe ./tools/release
 wait $a; wait $b
-[ "$(dist/release.exe key)" = "$(sed -n 's/^var updKey = "\(.*\)"/\1/p' update.go)" ] || echo "ВНИМАНИЕ: ключ этого компьютера не совпадает с update.go, ноутбуки не примут такое обновление" >&2
+# Без ключа выпуска ноутбуки не примут обновление. Новый ключ молча не создаём.
+[ -f ~/.klass/release.key ] && [ "$(dist/release.exe key)" = "$(sed -n 's/^var updKey = "\(.*\)"/\1/p' update.go)" ] || { echo "Стоп: нет ключа выпуска ~/.klass/release.key или он не совпадает с update.go. Собирайте на компьютере, где ключ есть." >&2; exit 1; }
 dist/release.exe res dist/KlassStudent.exe "$V" "Класс: ноутбук ученика"
 dist/release.exe sign dist/KlassStudent.exe dist/student.bin "$V" && cp dist/student.bin dist/KlassStudent.exe
 go build -tags kit -trimpath -ldflags "-s -w -H windowsgui -X main.role=teacher" -o dist/KlassTeacher.exe .

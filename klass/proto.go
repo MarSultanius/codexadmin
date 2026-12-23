@@ -29,6 +29,7 @@ type Msg struct {
 	Mon    int        `json:"mon,omitempty"`
 	Text   string     `json:"text,omitempty"`
 	Data   []byte     `json:"data,omitempty"` // звук показа; Width — частота
+	Lang   int        `json:"lang,omitempty"` // язык клавиатуры преподавателя, вместе с Input
 }
 
 type Cmd struct {
@@ -74,7 +75,6 @@ type State struct {
 	Tabs    int      `json:"tabs"`    // -1: расширения нет
 	Notes   []string `json:"notes"`   // не мешает уроку, но важно знать
 	Control string   `json:"control"` // "" | help | exclusive
-	Left    int      `json:"left"`    // секунд до возврата ввода
 	Need    string   `json:"need"`    // просьба ученика
 	Asks    []string `json:"asks"`    // просьбы открыть сайт
 	Poll    string   `json:"poll"`    // на какой опрос отвечен
@@ -115,14 +115,11 @@ type Input struct {
 }
 
 type AgentUI struct {
-	Lesson  bool   `json:"lesson"`
-	Profile string `json:"profile"`
-	Ends    int64  `json:"ends"`
-	Viewing bool   `json:"viewing"`
-	Proxy   bool   `json:"proxy"`
-	NoClip  bool   `json:"noclip"`
-	Break   bool   `json:"break"`
-	NoUSB   bool   `json:"nousb"`
+	Lesson  bool `json:"lesson"`
+	Viewing bool `json:"viewing"`
+	Proxy   bool `json:"proxy"`
+	NoClip  bool `json:"noclip"`
+	NoUSB   bool `json:"nousb"`
 }
 
 type AgentInfo struct {
@@ -130,7 +127,6 @@ type AgentInfo struct {
 	Bar     bool      `json:"bar"` // индикатор виден ученику
 	App     string    `json:"app"`
 	Control string    `json:"control"`
-	Left    int       `json:"left"`
 	Need    string    `json:"need"`
 	Wins    []WinInfo `json:"wins"`
 	Vol     int       `json:"vol"`

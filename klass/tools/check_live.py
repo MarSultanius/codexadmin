@@ -1,5 +1,5 @@
 """Настоящие консоль, служба места и расширение в отдельном браузере Playwright.
-Запуск: python tools/check_live.py [calc]. На экране на несколько секунд появится индикатор урока; calc откроет калькулятор."""
+Запуск: python tools/check_live.py [quiet] [calc]. На экране на минуту появится полоска ученика; quiet не трогает звук и не открывает окна опроса и показа, calc откроет калькулятор."""
 import ctypes, http.server, json, socket, os, pathlib, shutil, subprocess as sp, sys, tempfile, threading, time, urllib.error, urllib.request as rq
 from playwright.sync_api import sync_playwright
 
@@ -36,7 +36,7 @@ try:
     def refused(n, v=None):
         try: api(n, v)
         except RuntimeError: return True
-    ok("до входа окно закрыто", refused("state") and refused("config", {}) and refused("start", dict(name="x", minutes=5)))
+    ok("до входа окно закрыто", refused("state") and refused("config", {}) and refused("rules", {}))
     api("setup", dict(name="Проверка", **{"pass": "test-" + key[:8]}))
     ok("второй администратор без входа не создаётся", refused("setup", dict(name="Чужой", **{"pass": "123456"})))
     api("lock"); ok("неверный пароль не подходит", refused("login", dict(name="Проверка", **{"pass": "другой пароль"})) and refused("state"))
@@ -47,20 +47,22 @@ try:
     sp.run([exe, "dev-enroll", "-server", "127.0.0.1:47999", "-seat", "1", "-code", api("bind", dict(seat=1, alias="")), "-data", d + "/s"], check=True)
     env = dict(os.environ, KLASS_TEST_DESKTOP=d + "/desk")
     ps.append(sp.Popen([exe, "dev-client", "-data", d + "/s", "-testhosts", f"127.0.0.1:{srv.server_port}"], stderr=open(d + "/client.log", "wb"), env=env))
-    def start(name="Практика", minutes=5, **k): api("start", dict(name=name, minutes=minutes) | k); until(lambda: seat()["synced"])
+    def rules(**k): api("rules", k); until(lambda: seat()["synced"])
+    ok("класс открыт сразу, без урока", until(lambda: seat()["status"] != "Не подключено" and api("state")["lesson"]))
+    ok("игры закрыты с первого запуска", any(r["target"] == "chess" for r in api("state")["rules"]))
     with sync_playwright() as pw:
         c = pw.chromium.launch_persistent_context(d + "/b", channel="msedge", headless=True, ignore_default_args=["--disable-extensions"], args=[
             f"--disable-extensions-except={root/'ext'}", f"--load-extension={root/'ext'}", f"--host-resolver-rules=MAP *.test 127.0.0.1:{srv.server_port}"])
         idle = c.pages[0]; pump = lambda: idle.wait_for_timeout(100)
-        ok("расширение на связи", until(lambda: seat()["online"] and seat()["state"]["tabs"] >= 0, 12))
+        ok("расширение на связи", until(lambda: seat()["online"] and seat()["state"]["tabs"] >= 0, 40))
         blocked = lambda pg: "blocked.html" in pg.url
         def go(pg, u):
             try: pg.goto(u, timeout=5000)
             except Exception: pass
             return pg
         a, b = go(c.new_page(), "http://www.bad.test/x?secret=1"), go(c.new_page(), "http://good.test/")
-        ok("до урока сайт открыт", not blocked(a))
-        start("Обычный урок")
+        ok("неигровой сайт открыт", not blocked(a))
+        rules()
         t = cmd("listTabs")["data"]
         ok("список вкладок без адресов и параметров", len([x for x in t if x["host"].endswith(".test")]) == 2 and "secret" not in json.dumps(t))
         gid = next(x["id"] for x in t if x["host"] == "good.test")
@@ -81,13 +83,13 @@ try:
         go(b, "http://good.test/"); b.evaluate("history.pushState({}, '', '/games/1')")
         ok("переход внутри страницы без перезагрузки", until(lambda: blocked(b)))
         ok("ссылка открыта учителем", cmd("openURL", url="https://good.test/")["status"] == "Применено")
-        api("end"); until(lambda: seat()["synced"])
-        ok("после урока всё открыто", until(lambda: not blocked(go(b, "http://bad.test/"))))
-        start("Контрольная", strict=True, allow=["good.test"])
+        for r in api("state")["rules"]: api("unrule", r["id"])
+        ok("после отмены правил всё открыто", until(lambda: not blocked(go(b, "http://bad.test/"))))
+        rules(strict=True, allow=["good.test"])
         ok("строгий режим закрыл чужую вкладку", until(lambda: blocked(b)))
         ok("строгий режим: задание открыто, чужое нет", not blocked(go(c.new_page(), "http://good.test/")) and blocked(go(c.new_page(), "http://any.test/")))
         # Браузер без расширения: Chrome через сетевой фильтр, как у ученика.
-        ch = pw.chromium.launch(channel="chrome", headless=True, args=["--proxy-pac-url=http://127.0.0.1:47903/klass.pac"]); cp = ch.new_page()
+        ch = pw.chromium.launch(channel="chrome" if any(os.path.exists(os.environ.get(v, "") + r"\Google\Chrome\Application\chrome.exe") for v in ("ProgramFiles", "ProgramFiles(x86)")) else "msedge", headless=True, args=["--proxy-pac-url=http://127.0.0.1:47903/klass.pac"]); cp = ch.new_page()
         shut = lambda u: "закрыт" in (go(cp, u).title() or "")
         ok("Chrome без расширения: строгий режим", not shut("http://good.test/") and shut("http://any.test/"))
         ok("закрытый узел виден учителю", until(lambda: "any.test" in seat()["state"]["blocked"]))
@@ -103,54 +105,54 @@ try:
         ok("Chrome: запрет действует", until(lambda: shut("http://good.test/")))
         ok("событие у учителя", until(lambda: any(e["key"] == "good.test" for e in seat()["state"]["events"])))
         api("undo"); ok("отмена возвращает доступ", until(lambda: not shut("http://good.test/")))
-        api("break", True); ok("перемена открывает всё", until(lambda: not shut("http://any.test/"))); api("break", False)
-        ok("после перемены правила вернулись", until(lambda: shut("http://any.test/")))
-        start("Без интернета", netoff=True, change=True); ok("интернет закрыт полностью", until(lambda: shut("http://good.test/")))
+        rules(netoff=True); ok("интернет закрыт полностью", until(lambda: shut("http://good.test/")))
         # Программы: только разрешённые; проверка касается лишь klasstest*.
         t1, t2 = d + "/klasstest1.exe", d + "/klasstest2.exe"; [shutil.copy(root / "dist/testwin.exe", t) for t in (t1, t2)]
         q1, q2 = sp.Popen([t1]), sp.Popen([t2]); ps[:0] = [q1, q2]
         ok("список программ ученика", until(lambda: "exe:klasstest1.exe" in [a["key"] for a in cmd("listApps")["data"]]))
-        start("Экзамен", appsonly=True, apps=["exe:klasstest1.exe"], change=True)
+        rules(appsonly=True, apps=["exe:klasstest1.exe"])
         ok("открыта только разрешённая программа", until(lambda: q2.poll() is not None, 12) and q1.poll() is None)
         q3 = sp.Popen([t2]); ps[:0] = [q3]; ok("повторный запуск остановлен", until(lambda: q3.poll() is not None, 5) and q1.poll() is None)
         # Файлы: раздача, сбор, версии.
-        start("Практика", change=True); body = os.urandom(700_000)
+        rules(); body = os.urandom(700_000)
         def give(): rq.urlopen(rq.Request(base + "/api/upload?name=task.bin&seats=1", body, {"X-Klass": key}), timeout=15)
         give(); got = pathlib.Path(d + "/desk/Класс/Задания/task.bin"); ok("файл роздан без искажений", until(lambda: got.read_bytes() == body))
         out = pathlib.Path(d + "/desk/Класс/Сдать/проект"); out.mkdir(parents=True, exist_ok=True); (out / "main.py").write_text("print(1)", "utf8")
         api("collect", [1]); find = lambda: list(pathlib.Path(d + "/docs").rglob("main*.py")); ok("работа собрана", until(lambda: find() and find()[0].read_text("utf8") == "print(1)"))
         (out / "main.py").write_text("print(2)", "utf8"); api("collect", [1]); ok("вторая версия не затирает первую", until(lambda: len(find()) == 2)); print("     ", find()[0].relative_to(d + "/docs"))
         v = seat()["state"]["vol"]
-        if v >= 0:
+        if v >= 0 and "quiet" not in sys.argv:
             m = seat()["state"]["muted"]; cmd("volume", level="25"); a1 = until(lambda: seat()["state"]["vol"] == 25); cmd("volume", level="restore")
             ok("звук меняется и возвращается", a1 and until(lambda: (seat()["state"]["vol"], seat()["state"]["muted"]) == (v, m)))
         ok("в проверке питание не меняется", cmd("power", op="shutdown")["status"] == "Отклонено")
         # Опрос: окно у ученика, ответ щелчком, результат у преподавателя.
-        r = api("poll", dict(q="Всё понятно?", opts=["Да", "Нет"], seats=[1])); w = until(lambda: window("Вопрос преподавателя"))
-        ok("вопрос на экране ученика", r["1"]["status"] == "Применено" and w)
-        k = U.GetDpiForSystem() / 96; click(w, int(200 * k), int((130 + 58 + 10) * k))
-        ok("ответ дошёл, окно закрылось", until(lambda: api("state")["poll"]["votes"] == {"1": 2}) and until(lambda: not window("Вопрос преподавателя"))); api("polloff")
+        if "quiet" not in sys.argv:
+            r = api("poll", dict(q="Всё понятно?", opts=["Да", "Нет"], seats=[1])); w = until(lambda: window("Вопрос преподавателя"))
+            ok("вопрос на экране ученика", r["1"]["status"] == "Применено" and w)
+            k = U.GetDpiForSystem() / 96; click(w, int(200 * k), int((130 + 58 + 10) * k))
+            ok("ответ дошёл, окно закрылось", until(lambda: api("state")["poll"]["votes"] == {"1": 2}) and until(lambda: not window("Вопрос преподавателя"))); api("polloff")
         # Предел вкладок: лишняя закрывается, прежние остаются.
-        start("Вкладки", maxtabs=len(c.pages) + 1, change=True); until(lambda: not seat()["state"]["pending"])
+        rules(maxtabs=len(c.pages) + 1); until(lambda: not seat()["state"]["pending"])
         x1 = c.new_page(); idle.wait_for_timeout(700)
         try: x2 = c.new_page().is_closed
         except Exception: x2 = lambda: True  # расширение закрыло вкладку раньше, чем её увидел Playwright
-        ok("лишняя вкладка закрыта, прежние целы", until(x2) and not x1.is_closed()); start("Практика", change=True)
+        ok("лишняя вкладка закрыта, прежние целы", until(x2) and not x1.is_closed()); rules()
         # Показ: весь экран со звуком и рисунком, потом одно окно.
-        src = api("sources"); mine = next((w["id"] for w in src["wins"] if "klasstest" in w["title"].lower()), 0)
-        api("demo", dict(src=0, seats=[1], full=False, sound=True)); view = until(lambda: window("Экран преподавателя")); bar = until(lambda: window("Класс: инструменты показа"))
-        ok("показ идёт, панель открыта", api("state")["demo"] and view and bar)
-        btn = lambda i: click(bar, int((22 + 84 * i + 40) * k), 10)
-        btn(2); g = until(lambda: window("Класс: рисование")); click(g, 300, 500, False); time.sleep(.4); btn(0)
-        ok("после рисования мышь возвращается", until(lambda: not window("Класс: рисование")) and window("Класс: рисунок"))
-        import winsound; winsound.PlaySound("SystemAsterisk", winsound.SND_ALIAS | winsound.SND_ASYNC); time.sleep(1.2)
-        ok("звук показа передаётся без ошибок", api("state")["demo"]["sound"])
-        btn(9); ok("пауза с панели", until(lambda: api("state")["demo"]["pause"])); btn(9)
-        btn(10); ok("«Закончить» убирает показ и панель", until(lambda: not api("state")["demo"]) and until(lambda: not window("Экран преподавателя") and not window("Класс: инструменты показа") and not window("Класс: рисунок")))
-        if mine: api("demo", dict(src=0, seats=[1], full=False, win=mine)); ok("показ одного окна", until(lambda: window("Экран преподавателя"))); api("demooff")
-        else: print("SKIP показ одного окна: у проверочной программы нет заголовка")
+        if "quiet" not in sys.argv:
+            src = api("sources"); mine = next((w["id"] for w in src["wins"] if "klasstest" in w["title"].lower()), 0)
+            api("demo", dict(src=0, seats=[1], full=False, sound=True)); view = until(lambda: window("Экран преподавателя")); bar = until(lambda: window("Класс: инструменты показа"))
+            ok("показ идёт, панель открыта", api("state")["demo"] and view and bar)
+            btn = lambda i: click(bar, int((22 + 84 * i + 40) * k), 10)
+            btn(2); g = until(lambda: window("Класс: рисование")); click(g, 300, 500, False); time.sleep(.4); btn(0)
+            ok("после рисования мышь возвращается", until(lambda: not window("Класс: рисование")) and window("Класс: рисунок"))
+            import winsound; winsound.PlaySound("SystemAsterisk", winsound.SND_ALIAS | winsound.SND_ASYNC); time.sleep(1.2)
+            ok("звук показа передаётся без ошибок", api("state")["demo"]["sound"])
+            btn(9); ok("пауза с панели", until(lambda: api("state")["demo"]["pause"])); btn(9)
+            btn(10); ok("«Закончить» убирает показ и панель", until(lambda: not api("state")["demo"]) and until(lambda: not window("Экран преподавателя") and not window("Класс: инструменты показа") and not window("Класс: рисунок")))
+            if mine: api("demo", dict(src=0, seats=[1], full=False, win=mine)); ok("показ одного окна", until(lambda: window("Экран преподавателя"))); api("demooff")
+            else: print("SKIP показ одного окна: у проверочной программы нет заголовка")
         f = rq.urlopen(rq.Request(base + "/api/frame?seat=1&w=640", headers={"X-Klass": key}), timeout=5).read(); ok("кадр экрана", f[:2] == b"\xff\xd8")
-        start("Контрольная", strict=True, allow=["good.test"], change=True); ch.close()
+        rules(strict=True, allow=["good.test"]); ch.close()
         if "calc" in sys.argv:
             if calcs(): print("SKIP калькулятор уже открыт пользователем")
             else:

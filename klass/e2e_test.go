@@ -127,7 +127,7 @@ func TestSeatIsolationAndOffline(t *testing.T) { // T06, T07, T10, T14
 	c3, _, stop3 := startSeat(t, d3, cfg3)
 	c4, _, _ := startSeat(t, t.TempDir(), cfg4)
 	eventually(t, "связь", func() bool { return r.online(3) && r.online(4) })
-	if err := r.c.begin(Lesson{Profile: "Обычный урок"}, 1, nil); err != nil {
+	if err := r.c.openClass(); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.c.addRule(ban(3), 0); err != nil {
@@ -142,6 +142,7 @@ func TestSeatIsolationAndOffline(t *testing.T) { // T06, T07, T10, T14
 	c3.mu.Lock()
 	ends := c3.pol.Lesson.Ends
 	c3.mu.Unlock()
+	rid := r.c.st.Rules[len(r.c.st.Rules)-1].ID
 	stop3()
 	off := cfg3
 	off.Server = "127.0.0.1:1"
@@ -149,7 +150,7 @@ func TestSeatIsolationAndOffline(t *testing.T) { // T06, T07, T10, T14
 	if !c3.blocks(u) || c3.pol.Lesson.Ends != ends {
 		t.Fatal("после перезапуска правило или срок потеряны")
 	}
-	// Опоздавшее место получает остаток, а не полный урок.
+	// Место, подключённое позже, сразу получает открытый класс.
 	c8, a8, _ := startSeat(t, t.TempDir(), cfg8)
 	eventually(t, "урок на 08", func() bool { c8.mu.Lock(); defer c8.mu.Unlock(); return c8.pol.Lesson != nil })
 	c8.mu.Lock()
@@ -163,11 +164,10 @@ func TestSeatIsolationAndOffline(t *testing.T) { // T06, T07, T10, T14
 			t.Fatal("воспроизведена разовая команда", m.Cmd.Type)
 		}
 	}
-	// Досрочное завершение: на связи снято, без связи ждёт.
-	if err := r.c.end(""); err != nil {
+	// Правило отменили: без связи запрет ждёт, после связи снимается.
+	if err := r.c.dropRule(rid); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "снятие на 04", func() bool { c4.mu.Lock(); defer c4.mu.Unlock(); return c4.pol.Lesson == nil })
 	if !c3.blocks(u) {
 		t.Fatal("отключённое место сняло запрет без команды и срока")
 	}
@@ -249,7 +249,7 @@ func TestTrust(t *testing.T) { // T13
 	if a := c.exec(Cmd{ID: "1", Seat: 1, Type: "control", Issued: 1, Expires: 2}); a.Status != stRejected {
 		t.Fatal("управление вне урока", a)
 	}
-	r.c.begin(Lesson{Profile: "Практика"}, 1, nil)
+	r.c.openClass()
 	eventually(t, "кадр", func() bool { b, _ := r.c.getFrame(1, 320, 0); return string(b) == "кадр" })
 	id := r.c.st.Lesson.ID
 	cmd := Cmd{ID: "2", Lesson: id, Seat: 1, Type: "message", Args: map[string]string{"text": "a"}, Issued: 1, Expires: 2}
@@ -263,7 +263,6 @@ func TestTrust(t *testing.T) { // T13
 	if a := c.exec(cmd); a.Status != stRejected {
 		t.Fatal("чужое место")
 	}
-	r.c.end("")
 	if err := r.c.revoke(1); err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +277,7 @@ func TestControlReleasedWithoutUI(t *testing.T) {
 	r := newRig(t)
 	_, a, _ := startSeat(t, t.TempDir(), r.enroll(t, 1))
 	eventually(t, "связь", func() bool { return r.online(1) })
-	r.c.begin(Lesson{Profile: "Практика"}, 1, nil)
+	r.c.openClass()
 	time.Sleep(200 * time.Millisecond)
 	r.c.view()
 	if x := r.c.command(1, "control", map[string]string{"mode": "exclusive"}); x.Status != stApplied {

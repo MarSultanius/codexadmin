@@ -54,13 +54,12 @@ func u16(s string) uintptr {
 func metric(i int) int { return int(int32(call(u32, "GetSystemMetrics", uintptr(i)))) }
 
 const (
-	magicInput  = 0x4B4C4153 // метка нашего ввода: всё остальное при блокировке отбрасывается
-	magicProbe  = 0x4B4C4150
-	controlTime = 120 * time.Second
-	wmBlock     = 0x8000 + 1
-	wmOverlay   = 0x8000 + 2
-	wmDemo      = 0x8000 + 3
-	wmPoll      = 0x8000 + 4
+	magicInput = 0x4B4C4153 // метка нашего ввода: всё остальное при блокировке отбрасывается
+	magicProbe = 0x4B4C4150
+	wmBlock    = 0x8000 + 1
+	wmOverlay  = 0x8000 + 2
+	wmDemo     = 0x8000 + 3
+	wmPoll     = 0x8000 + 4
 )
 
 type rect struct{ L, T, R, B int32 }
@@ -80,10 +79,8 @@ type agentProc struct {
 	proxyOn         bool
 	demo            demoView
 	demoMode        string
-	warned          int
 	clip            uintptr
 	control         string
-	ctlUntil        time.Time
 	attText         string
 	attUntil        time.Time
 	lastPing        time.Time
@@ -142,7 +139,7 @@ func locked() bool {
 	return !strings.EqualFold(windows.UTF16ToString(b), "Default")
 }
 
-// say показывает сообщение на полоске урока. Под a.mu.
+// say показывает сообщение на полоске. Под a.mu.
 func (a *agentProc) say(text string, sec int) {
 	a.note, a.noteUntil = text, time.Now().Add(time.Duration(sec)*time.Second)
 }
@@ -163,9 +160,6 @@ func (a *agentProc) handle(m Msg) {
 					a.syncProxy(0)
 					a.mu.Unlock()
 				}()
-			}
-			if a.ui.Ends != m.UI.Ends {
-				a.warned = 0
 			}
 			if a.ui = *m.UI; !a.ui.Lesson {
 				a.release()
@@ -213,6 +207,9 @@ func (a *agentProc) handle(m Msg) {
 		}()
 	case "input":
 		if a.control != "" && !locked() {
+			if m.Lang != 0 {
+				setLang(call(u32, "GetForegroundWindow"), uintptr(m.Lang))
+			}
 			for _, i := range m.Input {
 				a.inject(i)
 			}
@@ -308,8 +305,7 @@ func (a *agentProc) takeControl(mode string) Ack {
 	case mode == "exclusive" && metric(95) > 0: // SM_MAXIMUMTOUCHES
 		a.mu.Unlock()
 		return rej("сенсорный экран не выключился. Доступна совместная помощь")
-	case a.control == mode: // продление
-		a.ctlUntil = time.Now().Add(controlTime)
+	case a.control == mode:
 		a.mu.Unlock()
 		return Ack{Status: stApplied}
 	}
@@ -331,7 +327,7 @@ func (a *agentProc) takeControl(mode string) Ack {
 		a.setBlock(false)
 		return rej("связь прервалась")
 	}
-	a.control, a.ctlUntil = mode, time.Now().Add(controlTime)
+	a.control = mode
 	return Ack{Status: stApplied}
 }
 
@@ -393,7 +389,7 @@ func (a *agentProc) probe() bool {
 	return false
 }
 
-// watch — местный возврат ввода, не зависящий от сети.
+// watch — местный возврат ввода, не зависящий от сети: пропал пульс преподавателя — ученик снова управляет сам.
 func (a *agentProc) watch() {
 	go func() { // опрос флешки бывает долгим и не должен задерживать возврат ввода
 		for ; ; time.Sleep(2 * time.Second) {
@@ -416,13 +412,13 @@ func (a *agentProc) watch() {
 		a.mu.Lock()
 		now := time.Now()
 		dead := now.Sub(a.lastPing) > 3*time.Second
-		if a.control != "" && (dead || lock || lost || now.After(a.ctlUntil)) {
+		if a.control != "" && (dead || lock || lost) {
 			a.release()
 		}
 		if a.demo.mode != "" && now.Sub(a.demo.at) > 4*time.Second {
 			a.demoOff()
 		}
-		if a.ui.Lesson && a.ui.NoClip && !a.ui.Break {
+		if a.ui.Lesson && a.ui.NoClip {
 			if n := call(u32, "GetClipboardSequenceNumber"); n != a.clip {
 				clearClipboard()
 				a.clip = call(u32, "GetClipboardSequenceNumber")
@@ -447,12 +443,8 @@ func (a *agentProc) watch() {
 				}
 			}
 			s.Vol, s.Muted = a.volCache[1], a.volCache[2] == 1
-			if a.control != "" {
-				s.Left = int(time.Until(a.ctlUntil).Seconds())
-			}
 			if !lock && a.ui.Lesson {
 				s.App, s.Wins = foreground(), windowList()
-				a.warn()
 			}
 			a.mu.Unlock()
 			if a.out.send(Msg{T: "agent", Agent: s}) != nil {
@@ -547,13 +539,35 @@ func (a *agentProc) send(i Input) {
 		if !i.Down {
 			f |= 2
 		}
-		key(uint16(i.VK), 0, f)
+		key(uint16(i.VK), uint16(call(u32, "MapVirtualKeyW", uintptr(i.VK), 0)), f) // VS Code узнаёт сочетания по скан-коду
 	case "char": // Unicode: не зависит от раскладки ученика
 		for _, c := range utf16.Encode([]rune(clip(i.S, 16))) {
 			key(0, c, 4)
 			key(0, c, 4|2)
 		}
 	}
+}
+
+// setLang переводит окно ученика на язык клавиатуры преподавателя.
+func setLang(win, lang uintptr) {
+	if call(u32, "GetKeyboardLayout", call(u32, "GetWindowThreadProcessId", win, 0))&0xFFFF == lang {
+		return
+	}
+	var all [32]uintptr
+	n := call(u32, "GetKeyboardLayoutList", uintptr(len(all)), uintptr(unsafe.Pointer(&all[0])))
+	hkl := uintptr(0)
+	for _, h := range all[:n] {
+		if h&0xFFFF == lang {
+			hkl = h
+			break
+		}
+	}
+	if hkl == 0 { // такого языка на ноутбуке ещё нет
+		if hkl = call(u32, "LoadKeyboardLayoutW", u16(fmt.Sprintf("%08X", lang)), 0x80); hkl == 0 {
+			return
+		}
+	}
+	call(u32, "PostMessageW", win, 0x50, 0, hkl) // WM_INPUTLANGCHANGEREQUEST
 }
 
 func mouseHook(code, w uintptr, l unsafe.Pointer) uintptr {
@@ -606,7 +620,7 @@ func (a *agentProc) gui(ready chan struct{}) {
 	mk := func(title string) uintptr {
 		return call(u32, "CreateWindowExW", ex, name, u16(title), 0x80000000, 0, 0, 10, 10, 0, 0, inst, 0)
 	}
-	a.bar, a.over, a.show = mk("Класс: статус урока"), mk("Внимание на преподавателя"), mk("Экран преподавателя")
+	a.bar, a.over, a.show = mk("Класс: полоска ученика"), mk("Внимание на преподавателя"), mk("Экран преподавателя")
 	a.ask = mk("Вопрос преподавателя")
 	a.place()
 	call(u32, "ShowWindow", a.bar, 8)
@@ -637,10 +651,12 @@ func (a *agentProc) gui(ready chan struct{}) {
 
 func (a *agentProc) px(n int) int { return n * a.scale / 96 }
 
+const barW = 400 // ширина полоски внизу экрана
+
 func (a *agentProc) place() {
 	var r rect
 	call(u32, "SystemParametersInfoW", 0x30, 0, uintptr(unsafe.Pointer(&r)), 0)
-	w, h := a.px(640), a.px(34)
+	w, h := a.px(barW), a.px(34)
 	x := (int(r.L) + int(r.R) - w) / 2
 	call(u32, "SetWindowPos", a.bar, ^uintptr(0), uintptr(x), uintptr(int(r.B)-h), uintptr(w), uintptr(h), 0x10)
 }
@@ -652,26 +668,22 @@ func (a *agentProc) barText() (text, button string) {
 		return a.note, ""
 	}
 	if !a.ui.Lesson {
-		return "Класс: урока нет, экран закрыт для просмотра", ""
+		return "Класс: ждём преподавателя", ""
 	}
-	who := "экран сейчас не смотрят"
+	who := "Экран сейчас не смотрят"
 	switch {
 	case a.control == "exclusive":
-		who = "управляет учитель"
+		who = "Управляет учитель"
 	case a.control == "help":
-		who = "учитель помогает"
+		who = "Учитель помогает"
 	case a.ui.Viewing:
-		who = "учитель видит экран"
+		who = "Учитель видит экран"
 	}
 	button = "Позвать учителя"
 	if a.need != "" {
 		button = "Просьба отправлена"
 	}
-	name := a.ui.Profile
-	if a.ui.Break {
-		name = "Перемена"
-	}
-	return fmt.Sprintf("%s до %s · %s", name, time.UnixMilli(a.ui.Ends).Format("15:04"), who), button
+	return who, button
 }
 
 func wndProc(h, msg, w, l uintptr) uintptr {
@@ -715,7 +727,7 @@ func wndProc(h, msg, w, l uintptr) uintptr {
 	case 0x21: // WM_MOUSEACTIVATE
 		return 3
 	case 0x202: // WM_LBUTTONUP
-		if h == a.bar && int(int16(l)) > a.px(640-170) {
+		if h == a.bar && int(int16(l)) > a.px(barW-170) {
 			a.menu()
 			call(u32, "InvalidateRect", h, 0, 0)
 		}
@@ -973,21 +985,6 @@ func windowList() []WinInfo {
 	return out
 }
 
-// warn предупреждает о конце урока за 10, 5 и 1 минуту. Под a.mu.
-func (a *agentProc) warn() {
-	left := int(time.Until(time.UnixMilli(a.ui.Ends)).Minutes()) + 1
-	for _, m := range []int{1, 5, 10} {
-		if left <= m {
-			if a.warned != 0 && a.warned != m && a.warned > m {
-				a.note, a.noteUntil = fmt.Sprintf("До конца урока %d мин. Сохрани работу", m), time.Now().Add(10*time.Second)
-			}
-			a.warned = m
-			return
-		}
-	}
-	a.warned = 99
-}
-
 // menu — просьбы ученика. Поток окна.
 func (a *agentProc) menu() {
 	a.mu.Lock()
@@ -996,7 +993,7 @@ func (a *agentProc) menu() {
 	if !lesson {
 		return
 	}
-	needs := []string{"Нужна помощь", "Техническая проблема", "Задание готово", "Нужно больше времени"}
+	needs := []string{"Нужна помощь", "Техническая проблема", "Задание готово"}
 	m := call(u32, "CreatePopupMenu")
 	defer call(u32, "DestroyMenu", m)
 	for i, t := range needs {
@@ -1032,7 +1029,7 @@ func (a *agentProc) volume(level string) Ack {
 		return rej(err)
 	}
 	a.mu.Lock()
-	if !a.volSaved && level != "restore" { // прежний звук вернётся сам после урока
+	if !a.volSaved && level != "restore" { // для «Вернуть прежний звук»
 		a.volOld, a.volSaved = [2]int{v, map[bool]int{true: 1}[m]}, true
 	}
 	old, saved := a.volOld, a.volSaved

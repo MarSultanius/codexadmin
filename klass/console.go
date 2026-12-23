@@ -67,6 +67,9 @@ func runConsole(dir, listen string, open bool) error {
 		return fmt.Errorf("порт %s занят: %w", listen, err)
 	}
 	defer tl.Close()
+	if err = c.openClass(); err != nil { // только после занятия порта: вторая копия не должна писать настройки
+		return err
+	}
 	hl, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -133,9 +136,6 @@ type SeatView struct {
 	State  *State `json:"state"`
 	RTT    int    `json:"rtt"`
 	NeedAt int64  `json:"needAt"`
-	Extra  int    `json:"extra"`
-	Name   string `json:"name"`
-	Absent bool   `json:"absent"`
 }
 
 func (c *Coord) view() map[string]any {
@@ -143,7 +143,6 @@ func (c *Coord) view() map[string]any {
 	defer c.mu.Unlock()
 	c.uiSeen = time.Now()
 	seats := []SeatView{}
-	g := c.st.Cfg.group(c.st.Cfg.Active)
 	var demo *Demo
 	if c.demo != nil {
 		d := *c.demo
@@ -159,10 +158,7 @@ func (c *Coord) view() map[string]any {
 		poll = &p
 	}
 	for _, n := range allSeats() {
-		v := SeatView{Seat: n, Status: "Не подключено", Extra: c.st.Extra[n], Absent: slices.Contains(c.st.Cfg.Absent, n)}
-		if g != nil {
-			v.Name = g.Students[n]
-		}
+		v := SeatView{Seat: n, Status: "Не подключено"}
 		if s := c.st.Seats[n]; s != nil {
 			v.Bound, v.Alias, v.Status = true, s.Alias, "Нет связи"
 		}
@@ -170,9 +166,8 @@ func (c *Coord) view() map[string]any {
 			s := k.state
 			v.Online, v.State, v.Synced, v.RTT, v.NeedAt = true, &s, s.Ver == c.st.Ver, k.rtt, k.needAt
 			switch {
-			case s.Client != version:
-				v.Status = "Ошибка"
-				s.Issues = append(slices.Clone(s.Issues), "Версия клиента "+s.Client+", нужна "+version)
+			case timed(s.Client):
+				v.Status = "Нужно обновление"
 			case s.Session == "nologin":
 				v.Status = "Нет входа"
 			case s.Session == "locked":
@@ -180,7 +175,7 @@ func (c *Coord) view() map[string]any {
 			case len(s.Issues) > 0 || len(s.Pending) > 0 || !v.Synced:
 				v.Status = "Ограничения неполные"
 			default:
-				v.Status = "Готово"
+				v.Status = "На связи"
 			}
 		}
 		seats = append(seats, v)
@@ -311,37 +306,20 @@ func (a *api) handler() http.Handler {
 			return nil, err
 		}
 		c.mu.Lock()
-		defer c.mu.Unlock()
 		c.st.Cfg = q
-		return ok(c.save())
+		c.mu.Unlock()
+		return ok(c.setRules(q.Templates[0])) // список сайтов мог измениться
 	}
 	post("config", saveCfg)
 	post("import", saveCfg)
-	post("start", func(d *json.Decoder) (any, error) {
-		var q struct {
-			Template
-			Change bool `json:"change"`
-		}
+	post("rules", func(d *json.Decoder) (any, error) {
+		var q Template
 		if err := d.Decode(&q); err != nil {
 			return nil, err
 		}
-		return ok(c.start(q.Template, q.Change))
+		return ok(c.setRules(q))
 	})
 	post("undo", func(*json.Decoder) (any, error) { return ok(c.undoLast()) })
-	post("break", func(d *json.Decoder) (any, error) {
-		var on bool
-		if err := d.Decode(&on); err != nil {
-			return nil, err
-		}
-		return ok(c.setBreak(on))
-	})
-	post("extra", func(d *json.Decoder) (any, error) {
-		var q struct{ Seat, Minutes int }
-		if err := d.Decode(&q); err != nil {
-			return nil, err
-		}
-		return ok(c.extra(q.Seat, q.Minutes))
-	})
 	post("cat", func(d *json.Decoder) (any, error) { // категория целиком для выбранных мест
 		var q struct {
 			Name    string `json:"name"`
@@ -391,12 +369,6 @@ func (a *api) handler() http.Handler {
 		var seats []int
 		if err := d.Decode(&seats); err != nil {
 			return nil, err
-		}
-		c.mu.Lock()
-		busy := c.st.Lesson != nil
-		c.mu.Unlock()
-		if busy {
-			return nil, errors.New("сначала завершите урок")
 		}
 		for _, n := range seats {
 			go c.updateSeat(n)
@@ -461,14 +433,6 @@ func (a *api) handler() http.Handler {
 		}
 		w.Write([]byte("{}"))
 	})
-	post("end", func(*json.Decoder) (any, error) { return ok(c.end("досрочно")) })
-	post("extend", func(d *json.Decoder) (any, error) {
-		var m int
-		if err := d.Decode(&m); err != nil {
-			return nil, err
-		}
-		return ok(c.extend(m))
-	})
 	post("rule", func(d *json.Decoder) (any, error) {
 		var q struct {
 			TRule
@@ -530,12 +494,6 @@ func (a *api) handler() http.Handler {
 		return ok(c.revoke(n))
 	})
 	post("quit", func(*json.Decoder) (any, error) {
-		c.mu.Lock()
-		busy := c.st.Lesson != nil
-		c.mu.Unlock()
-		if busy {
-			return nil, errors.New("сначала завершите урок")
-		}
 		defer a.quit()
 		return ok(nil)
 	})

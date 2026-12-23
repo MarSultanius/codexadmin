@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,16 +28,17 @@ type TRule struct {
 	Seats []int `json:"seats"`
 }
 
+func (r TRule) expired(now int64) bool { return r.Until != 0 && now >= r.Until }
+
 type coordStore struct {
 	CA, CAKey, Cert, Key []byte
 	Seats                map[int]*Seat
 	Ver                  int64
-	Lesson               *Lesson // идущий урок переживает перезапуск консоли
+	Lesson               *Lesson // открытый класс, есть всегда
 	Rules                []TRule
 	Cfg                  Config
 	Users                []User
 	MACs                 map[int]string
-	Extra                map[int]int // дополнительные минуты места
 }
 
 type conn struct {
@@ -97,14 +99,8 @@ func newCoord(dir, user string) (*Coord, error) {
 		// Повреждённое хранилище не перезаписываем: в нём доверие всех мест.
 		return nil, fmt.Errorf("хранилище %s: %w", c.path(), err)
 	}
-	if len(c.st.Cfg.Templates) == 0 {
-		c.st.Cfg = defaultConfig()
-	}
 	if c.st.MACs == nil {
 		c.st.MACs = map[int]string{}
-	}
-	if c.st.Extra == nil {
-		c.st.Extra = map[int]int{}
 	}
 	return c, nil
 }
@@ -209,6 +205,7 @@ func (c *Coord) handle(t *tls.Conn) {
 	c.mu.Unlock()
 	gone := make(chan struct{})
 	defer close(gone)
+	k.send(Msg{T: "ping"}) // правила отправим, когда узнаем версию программы места
 	go func() {
 		for {
 			select {
@@ -226,7 +223,6 @@ func (c *Coord) handle(t *tls.Conn) {
 		}
 		c.mu.Unlock()
 	}()
-	c.push(seat)
 	for {
 		t.SetDeadline(time.Now().Add(6 * time.Second))
 		m, jpg, err := l.recv()
@@ -241,6 +237,7 @@ func (c *Coord) handle(t *tls.Conn) {
 			continue
 		}
 		c.mu.Lock()
+		first := m.State != nil && k.state.Client == ""
 		k.seen = time.Now()
 		if m.State != nil {
 			if m.State.Need == "" {
@@ -265,6 +262,9 @@ func (c *Coord) handle(t *tls.Conn) {
 			}
 		}
 		c.mu.Unlock()
+		if first {
+			c.push(seat)
+		}
 	}
 }
 
@@ -311,7 +311,7 @@ func (c *Coord) acceptEnroll(e *Enroll) ([]byte, error) {
 	}
 	e.Seat = p.seat
 	if c.st.Seats[p.seat] != nil {
-		return nil, errors.New("место уже занято, сначала отзовите устройство")
+		return nil, errors.New("место уже занято, сначала освободите его в сведениях о месте")
 	}
 	pub, err := x509.ParsePKIXPublicKey(e.Pub)
 	if err != nil {
@@ -347,7 +347,7 @@ func (c *Coord) newCode(seat int, alias string) (string, error) {
 		return "", errors.New("номер места от 1 до 8")
 	}
 	if c.st.Seats[seat] != nil {
-		return "", errors.New("место уже занято, сначала отзовите устройство")
+		return "", errors.New("место уже занято, сначала освободите его в сведениях о месте")
 	}
 	for t, p := range c.codes {
 		if p.seat == seat {
@@ -366,9 +366,6 @@ func (c *Coord) newCode(seat int, alias string) (string, error) {
 func (c *Coord) revoke(seat int) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.st.Lesson != nil {
-		return errors.New("сначала завершите урок")
-	}
 	delete(c.st.Seats, seat)
 	if k := c.conns[seat]; k != nil {
 		k.c.Close()
@@ -379,10 +376,10 @@ func (c *Coord) revoke(seat int) error {
 // policyFor собирает снимок правил места. Вызывать под c.mu.
 func (c *Coord) policyFor(seat int) *Policy {
 	p := &Policy{Ver: c.st.Ver, Now: nowMs(), Lesson: c.st.Lesson, Rules: []Rule{}}
+	if k := c.conns[seat]; k != nil && timed(k.state.Client) {
+		p.Lesson = nil // версия 0.3 обновляется только вне урока
+	}
 	if p.Lesson != nil {
-		l := *p.Lesson // у места может быть своё время окончания
-		l.Ends += int64(c.st.Extra[seat]) * 60000
-		p.Lesson = &l
 		for _, r := range c.st.Rules {
 			if slices.Contains(r.Seats, seat) {
 				p.Rules = append(p.Rules, r.Rule)
@@ -396,6 +393,9 @@ func (c *Coord) push(seats ...int) {
 	for _, n := range seats {
 		c.mu.Lock()
 		k := c.conns[n]
+		if k != nil && k.state.Client == "" {
+			k = nil
+		}
 		p := c.policyFor(n)
 		if k != nil {
 			k.sent = p.Ver
@@ -414,8 +414,10 @@ func (c *Coord) change(f func() error) error {
 		c.mu.Unlock()
 		return err
 	}
+	n := nowMs()
+	c.st.Rules = slices.DeleteFunc(slices.Clone(c.st.Rules), func(r TRule) bool { return r.expired(n) })
 	c.st.Ver++ // растёт даже при переводе часов назад
-	if n := nowMs(); n > c.st.Ver {
+	if n > c.st.Ver {
 		c.st.Ver = n
 	}
 	err := c.save()
@@ -426,42 +428,65 @@ func (c *Coord) change(f func() error) error {
 
 func allSeats() []int { return []int{1, 2, 3, 4, 5, 6, 7, 8} }
 
-var errNoLesson = errors.New("урок не начат")
+var errNoLesson = errors.New("класс ещё не открыт")
 
-// start начинает урок по сценарию. Если урок уже идёт и change, сценарий меняется, а время и личные правила остаются.
-func (c *Coord) start(t Template, change bool) error {
-	c.mu.Lock()
-	rules, err := c.st.Cfg.rules(t)
-	cur := c.st.Lesson
-	c.mu.Unlock()
-	if err != nil {
+// ownCat отличает категорию, закрытую отдельным местам, от общих правил класса.
+const ownCat = ", места "
+
+// timed — версии до 0.4 знают только уроки со сроком.
+func timed(client string) bool { return client != "" && !newer(client, "0.3") }
+
+// openClass: класс открыт всегда, правила живут между запусками программы.
+func (c *Coord) openClass() error {
+	cfg := &c.st.Cfg
+	if len(cfg.Templates) != 1 || cfg.Templates[0].Name != classRules { // первый запуск или настройки версии 0.3
+		c.st.Lesson, c.st.Rules = nil, nil
+		if d := defaultConfig(); len(cfg.Cats) == 0 {
+			*cfg = d
+		} else if k := cfg.cat(gamesCat); k == nil {
+			cfg.Cats = append(cfg.Cats, Category{gamesCat, gameSites})
+		} else {
+			for _, s := range gameSites { // свои добавления преподавателя остаются
+				if !slices.Contains(k.Sites, s) {
+					k.Sites = append(k.Sites, s)
+				}
+			}
+		}
+	}
+	if err := cfg.validate(); err != nil {
 		return err
 	}
+	return c.setRules(cfg.Templates[0])
+}
+
+// setRules применяет общие правила класса. Правила отдельных мест остаются.
+func (c *Coord) setRules(t Template) error {
+	t.Name = classRules
 	if t.AppsOnly && len(t.Apps) == 0 {
 		return errors.New("выберите хотя бы одну разрешённую программу")
 	}
-	l := Lesson{Profile: t.Name, Strict: t.Strict, NetOff: t.NetOff, AppsOnly: t.AppsOnly, NoClip: t.NoClip, NoUSB: t.NoUSB, NoDown: t.NoDown, NoExt: t.NoExt, MaxTabs: t.MaxTabs}
-	if cur == nil || !change {
-		return c.begin(l, t.Minutes, rules)
-	}
 	return c.change(func() error {
-		if c.st.Lesson == nil {
-			return errNoLesson
+		rules, err := c.st.Cfg.rules(t)
+		if err != nil {
+			return err
 		}
-		c.remember()
-		l.ID, l.Teacher, l.Ends = c.st.Lesson.ID, c.st.Lesson.Teacher, c.st.Lesson.Ends
 		for i := range rules {
-			if err := c.prepRule(&rules[i], &l); err != nil {
+			if err := c.prepRule(&rules[i]); err != nil {
 				return err
 			}
 		}
 		for _, r := range c.st.Rules {
-			if r.Cat == "" {
+			if r.Cat == "" || strings.Contains(r.Cat, ownCat) {
 				rules = append(rules, r)
 			}
 		}
-		c.st.Lesson, c.st.Rules = &l, rules
-		c.log.add(Event{Author: c.user, Lesson: l.ID, Type: "Сменить сценарий: " + l.Profile, Result: stApplied})
+		// Срок нужен протоколу; десять лет, и он обновляется при каждом запуске.
+		l := Lesson{ID: randHex(6), Profile: t.Name, Teacher: c.user, Ends: time.Now().AddDate(10, 0, 0).UnixMilli(), Strict: t.Strict, NetOff: t.NetOff, AppsOnly: t.AppsOnly, NoClip: t.NoClip, NoUSB: t.NoUSB, NoDown: t.NoDown, NoExt: t.NoExt, MaxTabs: t.MaxTabs}
+		if c.st.Lesson != nil {
+			l.ID = c.st.Lesson.ID
+		}
+		c.st.Lesson, c.st.Rules, c.st.Cfg.Templates, c.undo = &l, rules, []Template{t}, nil
+		c.log.add(Event{Author: c.user, Lesson: l.ID, Type: "Общие правила класса", Result: stApplied})
 		return nil
 	})
 }
@@ -485,68 +510,10 @@ func (c *Coord) undoLast() error {
 	})
 }
 
-func (c *Coord) setBreak(on bool) error {
-	return c.change(func() error {
-		if c.st.Lesson == nil {
-			return errNoLesson
-		}
-		l := *c.st.Lesson
-		l.Break = on
-		c.st.Lesson = &l
-		c.log.add(Event{Author: c.user, Lesson: l.ID, Type: map[bool]string{true: "Перемена", false: "Конец перемены"}[on], Result: stApplied})
-		return nil
-	})
-}
-
-func (c *Coord) extra(seat, minutes int) error {
-	return c.change(func() error {
-		if c.st.Lesson == nil {
-			return errNoLesson
-		}
-		if seat < 1 || seat > seatCount || minutes < 1 || c.st.Extra[seat]+minutes > 180 {
-			return errors.New("дополнительное время от 1 до 180 минут")
-		}
-		c.st.Extra[seat] += minutes
-		c.log.add(Event{Author: c.user, Lesson: c.st.Lesson.ID, Seat: seat, Type: fmt.Sprintf("Дополнительное время: %d мин", minutes), Result: stApplied})
-		return nil
-	})
-}
-
-// lastEnd — когда заканчивает последнее место. Под c.mu.
-func (c *Coord) lastEnd() int64 {
-	x := 0
-	for _, m := range c.st.Extra {
-		if m > x {
-			x = m
-		}
-	}
-	return c.st.Lesson.Ends + int64(x)*60000
-}
-
 func (c *Coord) who() string       { c.mu.Lock(); defer c.mu.Unlock(); return c.user }
 func (c *Coord) whoLocked() string { return c.user }
 
-func (c *Coord) begin(l Lesson, minutes int, rules []TRule) error {
-	if minutes < 1 || minutes > 600 {
-		return errors.New("длительность от 1 до 600 минут")
-	}
-	return c.change(func() error {
-		if c.st.Lesson != nil {
-			return errors.New("урок уже идёт")
-		}
-		l.ID, l.Teacher, l.Ends = randHex(6), c.user, nowMs()+int64(minutes)*60000
-		for i := range rules {
-			if err := c.prepRule(&rules[i], &l); err != nil {
-				return err
-			}
-		}
-		c.st.Lesson, c.st.Rules, c.st.Extra, c.undo = &l, rules, map[int]int{}, nil
-		c.log.add(Event{Author: c.user, Lesson: l.ID, Type: "Начать урок: " + l.Profile, Result: stApplied, Until: l.Ends})
-		return nil
-	})
-}
-
-func (c *Coord) prepRule(r *TRule, l *Lesson) error {
+func (c *Coord) prepRule(r *TRule) error {
 	if len(r.Seats) == 0 {
 		return errors.New("не выбраны места")
 	}
@@ -569,16 +536,6 @@ func (c *Coord) prepRule(r *TRule, l *Lesson) error {
 		return errors.New("слишком длинная причина")
 	}
 	r.ID = "r" + randHex(4)
-	// Срок фиксируем сразу: продление урока его не сдвинет.
-	if r.Until != 0 {
-		end := l.Ends
-		if c.st.Lesson != nil {
-			end = c.lastEnd()
-		}
-		if r.Until > end {
-			r.Until = end
-		}
-	}
 	return validateRule(r.Rule)
 }
 
@@ -593,7 +550,7 @@ func (c *Coord) addRule(r TRule, minutes int) error {
 		if minutes > 0 {
 			r.Until = nowMs() + int64(minutes)*60000
 		}
-		if err := c.prepRule(&r, c.st.Lesson); err != nil {
+		if err := c.prepRule(&r); err != nil {
 			return err
 		}
 		c.remember()
@@ -621,11 +578,11 @@ func (c *Coord) addCat(name string, seats []int, minutes int) error {
 				return err
 			}
 			r := TRule{Rule: Rule{Kind: "site", Effect: "block", Match: m, Target: t, Reason: name + ": запрещено"}, Seats: slices.Clone(seats)}
-			r.Cat = fmt.Sprintf("%s, места %v", name, seats)
+			r.Cat = fmt.Sprintf("%s"+ownCat+"%v", name, seats)
 			if minutes > 0 {
 				r.Until = nowMs() + int64(minutes)*60000
 			}
-			if err = c.prepRule(&r, c.st.Lesson); err != nil {
+			if err = c.prepRule(&r); err != nil {
 				return err
 			}
 			rs = append(rs, r)
@@ -649,34 +606,6 @@ func (c *Coord) dropRule(id string) error {
 		}
 		c.st.Rules = left
 		c.log.add(Event{Author: c.user, Type: "Отмена правила", Rule: id, Result: stApplied})
-		return nil
-	})
-}
-
-func (c *Coord) extend(minutes int) error {
-	return c.change(func() error {
-		if c.st.Lesson == nil {
-			return errNoLesson
-		}
-		if minutes < 1 || minutes > 120 {
-			return errors.New("продление от 1 до 120 минут")
-		}
-		l := *c.st.Lesson
-		l.Ends += int64(minutes) * 60000
-		c.st.Lesson = &l
-		c.log.add(Event{Author: c.user, Lesson: l.ID, Type: "Продление урока", Until: l.Ends, Result: stApplied})
-		return nil
-	})
-}
-
-func (c *Coord) end(reason string) error {
-	return c.change(func() error {
-		if c.st.Lesson == nil {
-			return errNoLesson
-		}
-		c.log.add(Event{Author: c.user, Lesson: c.st.Lesson.ID, Type: "Завершить урок", Reason: reason, Result: stApplied})
-		c.st.Lesson, c.st.Rules, c.ctlSeat, c.demo, c.poll, c.undo = nil, nil, 0, nil, nil, nil
-		c.st.Extra = map[int]int{}
 		return nil
 	})
 }
@@ -713,7 +642,7 @@ func (c *Coord) quiet(seat int, typ string, args map[string]string) Ack {
 	if l == nil || k == nil {
 		c.mu.Unlock()
 		if l == nil {
-			return fail("урок не начат")
+			return fail(errNoLesson.Error())
 		}
 		return fail("нет связи")
 	}
@@ -777,20 +706,30 @@ func (c *Coord) getFrame(seat, width, mon int) ([]byte, error) {
 	}
 }
 
+// teacherLang — язык клавиатуры в окне, где сейчас печатает преподаватель.
+func teacherLang() int {
+	return int(call(u32, "GetKeyboardLayout", call(u32, "GetWindowThreadProcessId", call(u32, "GetForegroundWindow"), 0)) & 0xFFFF)
+}
+
 func (c *Coord) input(seat int, in []Input) {
 	c.mu.Lock()
 	k := c.conns[seat]
 	ok := c.ctlSeat == seat && c.st.Lesson != nil
 	c.mu.Unlock()
 	if ok && k != nil {
-		k.send(Msg{T: "input", Input: in})
+		m := Msg{T: "input", Input: in}
+		if slices.ContainsFunc(in, func(i Input) bool { return i.K == "key" || i.K == "char" }) {
+			m.Lang = teacherLang()
+		}
+		k.send(m)
 	}
 }
 
-// tick: раз в секунду — пульс, конец урока, возврат ввода.
+// tick: раз в секунду — пульс, снятие истёкших правил, возврат ввода.
 func (c *Coord) tick(locked bool) {
 	c.mu.Lock()
-	ended := c.st.Lesson != nil && nowMs() >= c.lastEnd()
+	now := nowMs()
+	ended := slices.ContainsFunc(c.st.Rules, func(r TRule) bool { return r.expired(now) })
 	release := 0
 	if c.ctlSeat != 0 && (locked || time.Since(c.uiSeen) > 3*time.Second) {
 		release = c.ctlSeat
@@ -820,6 +759,6 @@ func (c *Coord) tick(locked bool) {
 		go c.command(release, "control", map[string]string{"mode": ""})
 	}
 	if ended {
-		c.end("время вышло")
+		c.change(func() error { return nil })
 	}
 }

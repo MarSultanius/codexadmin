@@ -84,9 +84,9 @@ func TestLocks(t *testing.T) {
 	}
 }
 
-func TestLockListBreak(t *testing.T) {
-	if len(lockList(nil, "")) != 0 || len(lockList(&Lesson{NoUSB: true, NoDown: true, Break: true}, "")) != 0 {
-		t.Fatal("вне урока и на перемене запретов быть не должно")
+func TestLockListEmpty(t *testing.T) {
+	if len(lockList(nil, "")) != 0 || len(lockList(&Lesson{}, "")) != 0 {
+		t.Fatal("без правил запретов быть не должно")
 	}
 }
 
@@ -151,20 +151,6 @@ func TestClassCode(t *testing.T) {
 	}
 }
 
-func TestPickStudent(t *testing.T) {
-	a, s, x := account{"Админ", true}, account{"Ученик", false}, account{"Гость", false}
-	for _, c := range []struct {
-		us     []account
-		active string
-		i      int
-		sure   bool
-	}{{[]account{a, s}, "ученик", 1, true}, {[]account{a, s}, "Админ", 1, false}, {[]account{a}, "Админ", 0, true}, {[]account{a, x, s}, "", 1, false}, {nil, "", -1, false}} {
-		if i, sure := pickStudent(c.us, c.active); i != c.i || sure != c.sure {
-			t.Error(c, i, sure)
-		}
-	}
-}
-
 func TestPoll(t *testing.T) {
 	r := newRig(t)
 	cl, _, _ := startSeat(t, t.TempDir(), r.enroll(t, 1))
@@ -172,7 +158,7 @@ func TestPoll(t *testing.T) {
 	if _, err := r.c.startPoll(p); err == nil {
 		t.Fatal("опрос без урока")
 	}
-	if err := r.c.start(Template{Name: "Тест", Minutes: 5, NoUSB: true, MaxTabs: 4}, false); err != nil {
+	if err := r.c.setRules(Template{NoUSB: true, MaxTabs: 4}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "урок на месте", func() bool { cl.mu.Lock(); defer cl.mu.Unlock(); return cl.pol.Lesson != nil && cl.maxTabs() == 4 })
@@ -183,8 +169,8 @@ func TestPoll(t *testing.T) {
 	id := r.c.poll.ID
 	cl.fromAgent(Msg{Agent: &AgentInfo{Bar: true, Poll: id, Vote: 2}}, nil)
 	eventually(t, "ответ", func() bool { r.c.mu.Lock(); defer r.c.mu.Unlock(); return r.c.poll.Votes[1] == 2 })
-	if a := r.c.command(1, "update", map[string]string{"off": "0", "size": "3", "data": "AAAA"}); a.Status != stRejected {
-		t.Fatal("обновление посреди урока")
+	if a := r.c.command(1, "update", map[string]string{"off": "0", "size": "3", "data": "AAAA"}); a.Reason != "в режиме разработки программа не обновляется" {
+		t.Fatal("обновление должно приниматься при открытом классе", a)
 	}
 	if (&Poll{Q: "x", Opts: []string{"один"}}).validate() == nil {
 		t.Fatal("опрос из одного варианта")
