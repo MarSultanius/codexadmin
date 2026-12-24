@@ -200,17 +200,18 @@ func (a *agentProc) handle(m Msg) {
 		}
 		go func() {
 			var b []byte
-			if a.barVisible() && !locked() {
+			if !locked() {
 				b = capture(m.Width, m.Mon)
 			}
 			a.out.raw('F', b)
 		}()
 	case "input":
 		if a.control != "" && !locked() {
-			if m.Lang != 0 {
-				setLang(call(u32, "GetForegroundWindow"), uintptr(m.Lang))
-			}
 			for _, i := range m.Input {
+				if i.K == "lang" {
+					cycleLayout(call(u32, "GetForegroundWindow"))
+					continue
+				}
 				a.inject(i)
 			}
 		}
@@ -310,16 +311,9 @@ func (a *agentProc) takeControl(mode string) Ack {
 		return Ack{Status: stApplied}
 	}
 	a.release()
-	a.note, a.noteUntil = "Учитель берёт управление", time.Now().Add(2*time.Second)
 	a.mu.Unlock()
-	call(u32, "InvalidateRect", a.bar, 0, 1)
-	time.Sleep(700 * time.Millisecond) // сначала ученик видит уведомление
 	if mode == "exclusive" {
 		a.setBlock(true)
-		if !a.probe() {
-			a.setBlock(false)
-			return rej("Windows не подтвердила блокировку ввода ученика. Доступен просмотр")
-		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -408,11 +402,10 @@ func (a *agentProc) watch() {
 	for i := 0; ; i++ {
 		time.Sleep(250 * time.Millisecond)
 		lock := locked()
-		lost := a.blocking.Load() && !lock && i%4 == 0 && !a.probe()
 		a.mu.Lock()
 		now := time.Now()
 		dead := now.Sub(a.lastPing) > 3*time.Second
-		if a.control != "" && (dead || lock || lost) {
+		if a.control != "" && (dead || lock) {
 			a.release()
 		}
 		if a.demo.mode != "" && now.Sub(a.demo.at) > 4*time.Second {
@@ -548,6 +541,23 @@ func (a *agentProc) send(i Input) {
 	}
 }
 
+// cycleLayout переключает окно ученика на следующую раскладку — как Alt+Shift у преподавателя.
+func cycleLayout(win uintptr) {
+	var all [32]uintptr
+	n := call(u32, "GetKeyboardLayoutList", uintptr(len(all)), uintptr(unsafe.Pointer(&all[0])))
+	if n < 2 {
+		return
+	}
+	cur := call(u32, "GetKeyboardLayout", call(u32, "GetWindowThreadProcessId", win, 0))
+	i := 0
+	for j := uintptr(0); j < n; j++ {
+		if all[j] == cur {
+			i = int(j)
+		}
+	}
+	call(u32, "PostMessageW", win, 0x50, 0, all[(i+1)%int(n)]) // WM_INPUTLANGCHANGEREQUEST
+}
+
 // setLang переводит окно ученика на язык клавиатуры преподавателя.
 func setLang(win, lang uintptr) {
 	if call(u32, "GetKeyboardLayout", call(u32, "GetWindowThreadProcessId", win, 0))&0xFFFF == lang {
@@ -623,7 +633,6 @@ func (a *agentProc) gui(ready chan struct{}) {
 	a.bar, a.over, a.show = mk("Класс: полоска ученика"), mk("Внимание на преподавателя"), mk("Экран преподавателя")
 	a.ask = mk("Вопрос преподавателя")
 	a.place()
-	call(u32, "ShowWindow", a.bar, 8)
 	close(ready)
 	mouseCB, keyCB := windows.NewCallback(mouseHook), windows.NewCallback(keyHook)
 	var m winMsg
@@ -889,9 +898,12 @@ func grab(width int, m rect, win uintptr, after func(dc uintptr, w, h int)) []by
 	for i := 0; i < len(src); i += 4 {
 		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = src[i+2], src[i+1], src[i], 255
 	}
-	q := 70
-	if width <= 480 {
-		q = 50
+	q := 72
+	switch {
+	case width <= 480:
+		q = 52
+	case width >= 1200:
+		q = 85
 	}
 	var b bytes.Buffer
 	if jpeg.Encode(&b, img, &jpeg.Options{Quality: q}) != nil {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func TestPBKDF2(t *testing.T) {
@@ -125,10 +126,18 @@ func TestSetLang(t *testing.T) { // окно переходит на друго�
 	if was == want {
 		want = 0x409
 	}
+	// setLang ставит точный язык (им пользуется cycleLayout).
 	setLang(h, want)
 	eventually(t, "смена языка", func() bool { return call(u32, "GetKeyboardLayout", tid)&0xFFFF == want })
 	setLang(h, was)
 	eventually(t, "прежний язык", func() bool { return call(u32, "GetKeyboardLayout", tid)&0xFFFF == was })
+	// cycleLayout переключает окно на другую раскладку, если их несколько.
+	var all [32]uintptr
+	if call(u32, "GetKeyboardLayoutList", 32, uintptr(unsafe.Pointer(&all[0]))) >= 2 {
+		before := call(u32, "GetKeyboardLayout", tid) & 0xFFFF
+		cycleLayout(h)
+		eventually(t, "cycleLayout сменил раскладку", func() bool { return call(u32, "GetKeyboardLayout", tid)&0xFFFF != before })
+	}
 }
 
 func TestNetOff(t *testing.T) {

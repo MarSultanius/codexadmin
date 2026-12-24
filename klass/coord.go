@@ -706,22 +706,13 @@ func (c *Coord) getFrame(seat, width, mon int) ([]byte, error) {
 	}
 }
 
-// teacherLang — язык клавиатуры в окне, где сейчас печатает преподаватель.
-func teacherLang() int {
-	return int(call(u32, "GetKeyboardLayout", call(u32, "GetWindowThreadProcessId", call(u32, "GetForegroundWindow"), 0)) & 0xFFFF)
-}
-
 func (c *Coord) input(seat int, in []Input) {
 	c.mu.Lock()
 	k := c.conns[seat]
 	ok := c.ctlSeat == seat && c.st.Lesson != nil
 	c.mu.Unlock()
 	if ok && k != nil {
-		m := Msg{T: "input", Input: in}
-		if slices.ContainsFunc(in, func(i Input) bool { return i.K == "key" || i.K == "char" }) {
-			m.Lang = teacherLang()
-		}
-		k.send(m)
+		k.send(Msg{T: "input", Input: in})
 	}
 }
 

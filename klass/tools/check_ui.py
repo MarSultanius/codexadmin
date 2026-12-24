@@ -76,10 +76,18 @@ with sync_playwright() as p:
         sent = []; pg.on("request", lambda r: sent.append(r.post_data_json) if r.url.endswith(("/cmd", "/input")) else None)
         pg.locator(".scr").nth(4).dblclick(); pg.get_by_text("Управляете вы").wait_for()
         pg.evaluate("dispatchEvent(new KeyboardEvent('keydown', { key: 'ы', keyCode: 83 }))"); pg.keyboard.down("Control"); pg.keyboard.down("c"); pg.keyboard.up("Control"); pg.keyboard.up("c"); pg.keyboard.press("Escape"); pg.keyboard.press("Space")
-        pg.keyboard.down("Shift"); pg.evaluate("dispatchEvent(new Event('blur'))"); pg.mouse.click(700, 400); pg.wait_for_timeout(500)
+        pg.keyboard.down("Alt"); pg.keyboard.down("Shift"); pg.keyboard.up("Shift"); pg.keyboard.up("Alt")  # смена языка: отдельная команда lang, сами Alt/Shift ученику не уходят
+        pg.keyboard.down("Shift"); pg.keyboard.press("A"); pg.keyboard.up("Shift")  # Shift+буква: модификатор придержан и отправлен вместе с буквой
+        pg.keyboard.press("Alt"); pg.keyboard.down("Control"); pg.mouse.click(700, 400); pg.keyboard.up("Control")  # одиночный Alt и Ctrl+щелчок
+        pg.keyboard.down("Shift"); pg.keyboard.down("F2")  # зажатое отпускается при потере окна
+        pg.evaluate("dispatchEvent(new Event('blur'))"); pg.mouse.click(700, 400); pg.wait_for_timeout(500)
         ev = [e for q in sent if "ev" in q for e in q["ev"]]; keys = [(e.get("s") or e.get("vk"), e.get("down")) for e in ev if e["k"] in ("key", "char")]
         assert sent[0]["type"] == "control" and sent[0]["args"] == {"mode": "exclusive"} and sent[0]["seats"] == [5], sent[0]
-        assert keys == [("ы", None), (17, True), (67, True), (17, False), (67, False), (27, True), (27, False), (32, True), (32, False), (16, True), (16, False)], keys
+        # Ctrl+C отпускается в любом порядке; Esc и Space проходят; Alt+Shift даёт lang, не клавиши; Shift+a печатает заглавную.
+        assert keys == [("ы", None), (17, True), (67, True), (17, False), (67, False), (27, True), (27, False), (32, True), (32, False), (16, True), ("A", None), (16, False), (18, True), (18, False), (17, True), (17, False), (16, True), (113, True), (16, False), (113, False)], keys
+        assert any(e["k"] == "lang" for e in ev), "Alt+Shift не дал смену языка"
+        order = [(e["k"], e.get("vk")) for e in ev]; i = order.index(("key", 18))
+        after = order[i + 2:]; assert after.index(("key", 17)) < after.index(("down", None)), "Ctrl должен уйти раньше щелчка %s" % after
         assert {"down", "up"} <= {e["k"] for e in ev} and pg.evaluate("!!document.fullscreenElement"), "мышь или весь экран"
     def back(pg):
         pg.locator(".scr").nth(4).dblclick(); pg.get_by_role("button", name="Вернуть управление").click(); pg.get_by_role("button", name="Управлять вместе").wait_for(); pg.keyboard.press("Escape"); pg.locator("#view").wait_for(state="hidden")

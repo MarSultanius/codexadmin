@@ -29,7 +29,6 @@ type Msg struct {
 	Mon    int        `json:"mon,omitempty"`
 	Text   string     `json:"text,omitempty"`
 	Data   []byte     `json:"data,omitempty"` // звук показа; Width — частота
-	Lang   int        `json:"lang,omitempty"` // язык клавиатуры преподавателя, вместе с Input
 }
 
 type Cmd struct {

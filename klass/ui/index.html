@@ -489,6 +489,8 @@ const inert = on => { for (const e of document.querySelectorAll('header,main,foo
 function fullscreen() {
   document.documentElement.requestFullscreen?.().then(() => navigator.keyboard?.lock?.()).catch(() => {});
 }
+// Ширина кадра под реальный экран преподавателя: чёткость вместо растянутого 480p.
+const viewW = () => Math.min(2560, Math.max(1280, Math.round(($('stage').clientWidth || 1280) * (window.devicePixelRatio || 1))));
 function openView(n, take = true) {
   if (!live(n)) return toast(`Место ${nn(n)}: ${advice[seat(n).status] || seat(n).status}`);
   viewing = n; ctl = ''; mon = 0; $('stage').replaceChildren('Загрузка экрана'); $('view').hidden = false; inert(true); if (!document.fullscreenElement) fullscreen(); vbar(); $('stage').focus();
@@ -497,7 +499,7 @@ function openView(n, take = true) {
     let url;
     while (viewing === n) {
       const t = Date.now();
-      try { const u = await frame(n, 1280, mon); if (viewing !== n) { URL.revokeObjectURL(u); break; } vimg.src = u; await vimg.decode().catch(() => {}); if (url) URL.revokeObjectURL(url); url = u; if (!vimg.isConnected) $('stage').replaceChildren(vimg); }
+      try { const u = await frame(n, viewW(), mon); if (viewing !== n) { URL.revokeObjectURL(u); break; } vimg.src = u; await vimg.decode().catch(() => {}); if (url) URL.revokeObjectURL(url); url = u; if (!vimg.isConnected) $('stage').replaceChildren(vimg); }
       catch (e) { $('stage').replaceChildren('Экран недоступен: ' + e.message); await sleep(700); }
       await sleep(Math.max(0, 60 - (Date.now() - t)));
     }
@@ -535,20 +537,37 @@ function pos(e) { // координаты внутри картинки с уч�
 const put = ev => { if (ev.k === 'move' && evs.at(-1)?.k === 'move') evs.pop(); evs.push(ev); };
 const st = $('stage');
 st.onpointermove = e => { const p = ctl && pos(e); if (p) put({ k: 'move', ...p }); };
-st.onpointerdown = e => { const p = ctl && pos(e); if (p) { st.setPointerCapture(e.pointerId); put({ k: 'down', b: e.button, ...p }); } };
+st.onpointerdown = e => { const p = ctl && pos(e); if (p) { flushMods(); st.setPointerCapture(e.pointerId); put({ k: 'down', b: e.button, ...p }); } };
 st.onpointerup = e => { if (ctl) put({ k: 'up', b: e.button, ...(pos(e) || { x: .5, y: .5 }) }); };
 st.oncontextmenu = e => e.preventDefault();
-st.addEventListener('wheel', e => { if (ctl) { e.preventDefault(); put({ k: 'wheel', y: -Math.sign(e.deltaY) * 120 }); } }, { passive: false });
-// Всё нажатое запоминаем: клавиша, отпущенная вне окна, не должна остаться зажатой у ученика.
-const held = new Set();
-function letGo() { for (const vk of held) put({ k: 'key', vk, down: false }); held.clear(); }
+st.addEventListener('wheel', e => { if (ctl) { e.preventDefault(); flushMods(); put({ k: 'wheel', y: -Math.sign(e.deltaY) * 120 }); } }, { passive: false });
+// Нажатое ученику запоминаем, чтобы отпустить при потере окна. Модификаторы придерживаем:
+// Alt+Shift (или Ctrl+Shift) сам по себе — это смена языка, её шлём отдельной командой, а не как клавиши.
+const held = new Set(), MOD = { 16: 1, 17: 1, 18: 1, 91: 1, 92: 1 }, bit = vk => ({ 16: 1, 17: 2, 18: 4 }[vk] || 0);
+let pend = [], chord = 0, chordUsed = false;
+function flushMods() { chordUsed = true; for (const vk of pend) { held.add(vk); put({ k: 'key', vk, down: true }); } pend = []; }
+function letGo() { for (const vk of held) put({ k: 'key', vk, down: false }); held.clear(); pend = []; chord = 0; chordUsed = false; }
 addEventListener('blur', letGo);
 const onKey = e => {
   if (!viewing) return;
   if (!ctl) { if (e.type === 'keydown' && e.key === 'Escape') closeView(); else if (e.type === 'keydown' && /^Arrow(Left|Right)$/.test(e.key)) step(e.key === 'ArrowLeft' ? -1 : 1); return; }
   e.preventDefault(); e.stopPropagation(); const down = e.type === 'keydown', vk = e.keyCode;
-  if (!down) { if (held.delete(vk)) put({ k: 'key', vk, down }); }
-  else if (e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.altKey && !e.metaKey) put({ k: 'char', s: e.key });
+  if (MOD[vk]) {
+    if (down) { if (!chord && !pend.length) chordUsed = false; chord |= bit(vk); if (!pend.includes(vk) && !held.has(vk)) pend.push(vk); }
+    else {
+      if (held.delete(vk)) put({ k: 'key', vk, down: false });
+      else if (pend.includes(vk)) {
+        if (!chordUsed && (chord === 5 || chord === 3)) { put({ k: 'lang' }); chordUsed = true; }
+        else if (!chordUsed && chord === bit(vk)) { put({ k: 'key', vk, down: true }); put({ k: 'key', vk, down: false }); } // одиночное нажатие: Win, Alt
+        pend = pend.filter(x => x !== vk);
+      }
+      chord &= ~bit(vk);
+    }
+    return;
+  }
+  if (!down) { if (held.delete(vk)) put({ k: 'key', vk, down }); return; }
+  flushMods();
+  if (e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.altKey && !e.metaKey) put({ k: 'char', s: e.key });
   else if (vk && vk < 255 && vk !== 229) { held.add(vk); put({ k: 'key', vk, down }); }
 };
 addEventListener('keydown', onKey, true); addEventListener('keyup', onKey, true);

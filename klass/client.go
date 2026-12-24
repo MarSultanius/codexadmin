@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const version = "0.4"
+const version = "0.4.1"
 
 type ClientCfg struct {
 	Server        string // имя или адрес ноутбука преподавателя с портом
@@ -532,7 +532,7 @@ func (c *Client) state() State {
 		s.Issues = append(s.Issues, "Часы ноутбука были переведены назад. Проверьте дату и время.")
 	}
 	if c.session == "ok" {
-		if c.agent == nil || (!c.ainfo.Bar && !c.ainfo.Locked) {
+		if c.agent == nil {
 			s.Issues = append(s.Issues, "Полоска внизу экрана ученика не видна. Перезапускается.")
 		}
 		if c.wantNet() {
