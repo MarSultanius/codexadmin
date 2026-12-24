@@ -242,7 +242,7 @@ func TestTrust(t *testing.T) { // T13
 	}
 	c, _, _ := startSeat(t, t.TempDir(), cfg)
 	eventually(t, "связь", func() bool { return r.online(1) })
-	if _, err := r.c.getFrame(1, 320, 0); err == nil {
+	if _, err := r.c.getFrame(1, 320, 0, false); err == nil {
 		t.Fatal("кадр вне урока")
 	}
 	// Место само отказывает вне урока, даже если координатор попросит.
@@ -250,7 +250,7 @@ func TestTrust(t *testing.T) { // T13
 		t.Fatal("управление вне урока", a)
 	}
 	r.c.openClass()
-	eventually(t, "кадр", func() bool { b, _ := r.c.getFrame(1, 320, 0); return string(b) == "кадр" })
+	eventually(t, "кадр", func() bool { b, _ := r.c.getFrame(1, 320, 0, false); return string(b) == "кадр" })
 	id := r.c.st.Lesson.ID
 	cmd := Cmd{ID: "2", Lesson: id, Seat: 1, Type: "message", Args: map[string]string{"text": "a"}, Issued: 1, Expires: 2}
 	if a := c.exec(cmd); a.Status != stApplied {

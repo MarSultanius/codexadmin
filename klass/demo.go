@@ -26,11 +26,6 @@ func (c *Coord) startDemo(d Demo) error {
 	if len(d.Seats) == 0 {
 		return errors.New("не выбраны места")
 	}
-	if d.Src != 0 { // чужой экран — только с согласия ученика
-		if a := c.command(d.Src, "askShare", nil); a.Status != stApplied {
-			return errors.New(a.Reason)
-		}
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.st.Lesson == nil {
@@ -135,7 +130,7 @@ func (c *Coord) runDemo(d *Demo) {
 					last = bd.demoFrame(d.Mon, uintptr(d.Win))
 				}
 			} else {
-				last, _ = c.getFrame(d.Src, 1280, 0)
+				last, _ = c.getFrame(d.Src, 1280, 0, false)
 			}
 		}
 		// Неизменный кадр повторяем раз в секунду: он же подтверждает, что показ идёт.

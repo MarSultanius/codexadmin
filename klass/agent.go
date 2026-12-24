@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"image/png"
 	"klass/slices"
 	"math"
 	"os"
@@ -96,6 +97,7 @@ type agentProc struct {
 	probed          atomic.Int64
 	volCache        [3]int
 	held            [256]bool // нажатое учеником до блокировки: отпускание пропускаем
+	sharp           sharpFrames
 }
 
 var ag = &agentProc{down: map[string]Input{}}
@@ -195,13 +197,17 @@ func (a *agentProc) handle(m Msg) {
 		a.attention("", 0)
 		a.demoOff()
 	case "frame":
-		if m.Width > 480 {
+		if m.Width > 640 {
 			a.mon = m.Mon
 		}
 		go func() {
 			var b []byte
 			if !locked() {
-				b = capture(m.Width, m.Mon)
+				if m.Sharp {
+					b = a.sharp.encode(snap(m.Width, monitor(m.Mon), 0, nil))
+				} else {
+					b = capture(m.Width, m.Mon)
+				}
 			}
 			a.out.raw('F', b)
 		}()
@@ -234,10 +240,6 @@ func (a *agentProc) exec(c Cmd) Ack {
 		a.mu.Lock()
 		a.need = ""
 		a.mu.Unlock()
-	case "askShare":
-		if call(u32, "MessageBoxTimeoutW", 0, u16("Преподаватель хочет показать твой экран классу. Закрой личное. Разрешить показ?"), u16("Показ твоей работы"), 0x40000|0x4|0x20|0x100, 0, 9000) != 6 {
-			return rej("ученик не согласился или не ответил")
-		}
 	case "filePut", "fileList", "fileGet":
 		return agentFile(c)
 	case "poll":
@@ -299,7 +301,7 @@ func (a *agentProc) takeControl(mode string) Ack {
 	switch {
 	case locked():
 		a.mu.Unlock()
-		return rej("открыт защищённый экран Windows")
+		return rej("у ученика открыт экран входа, Ctrl+Alt+Del или запрос администратора. Когда он закроется, нажмите ещё раз")
 	case time.Now().Before(a.attUntil):
 		a.mu.Unlock()
 		return rej("сначала уберите заставку «Внимание»")
@@ -325,8 +327,8 @@ func (a *agentProc) takeControl(mode string) Ack {
 	return Ack{Status: stApplied}
 }
 
-// release возвращает ввод ученику. Под a.mu.
-func (a *agentProc) release() {
+// letGo отпускает всё, что преподаватель держит нажатым. Под a.mu.
+func (a *agentProc) letGo() {
 	for _, i := range a.down {
 		i.Down = false
 		if i.K == "down" {
@@ -335,6 +337,11 @@ func (a *agentProc) release() {
 		a.send(i)
 	}
 	a.down = map[string]Input{}
+}
+
+// release возвращает ввод ученику. Под a.mu.
+func (a *agentProc) release() {
+	a.letGo()
 	a.control = ""
 	if !time.Now().Before(a.attUntil) {
 		a.setBlock(false)
@@ -399,15 +406,23 @@ func (a *agentProc) watch() {
 			a.mu.Unlock()
 		}
 	}()
+	wasLocked := false
 	for i := 0; ; i++ {
 		time.Sleep(250 * time.Millisecond)
 		lock := locked()
 		a.mu.Lock()
 		now := time.Now()
 		dead := now.Sub(a.lastPing) > 3*time.Second
-		if a.control != "" && (dead || lock) {
+		if a.control != "" && dead {
 			a.release()
+		} else if a.control != "" && wasLocked && !lock { // ученик вернулся с экрана Ctrl+Alt+Del: управление остаётся у преподавателя
+			a.letGo()
+			if a.control == "exclusive" {
+				a.blocking.Store(false)
+				a.setBlock(true)
+			}
 		}
+		wasLocked = lock
 		if a.demo.mode != "" && now.Sub(a.demo.at) > 4*time.Second {
 			a.demoOff()
 		}
@@ -832,8 +847,56 @@ func monitor(n int) rect {
 
 func capture(width, mon int) []byte { return grab(width, monitor(mon), 0, nil) }
 
-// grab снимает область m рабочего стола или, если задано win, отдельное окно: даже закрытое другими.
+// grab — снимок в JPEG; качество зависит от назначения кадра.
 func grab(width int, m rect, win uintptr, after func(dc uintptr, w, h int)) []byte {
+	q := 72
+	switch {
+	case width <= 480:
+		q = 52
+	case width >= 1200:
+		q = 85
+	}
+	return jpg(snap(width, m, win, after), q)
+}
+
+func jpg(img *image.RGBA, q int) []byte {
+	var b bytes.Buffer
+	if img == nil || jpeg.Encode(&b, img, &jpeg.Options{Quality: q}) != nil {
+		return nil
+	}
+	return b.Bytes()
+}
+
+// sharpFrames: пока экран движется, идёт быстрый JPEG; замер — тот же кадр без потерь.
+type sharpFrames struct {
+	mu       sync.Mutex
+	pix, png []byte
+}
+
+func (f *sharpFrames) encode(img *image.RGBA) []byte {
+	if img == nil {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !bytes.Equal(img.Pix, f.pix) {
+		f.pix, f.png = img.Pix, nil
+		return jpg(img, 92)
+	}
+	if f.png == nil {
+		var b bytes.Buffer
+		e := png.Encoder{CompressionLevel: png.BestSpeed}
+		if e.Encode(&b, img) != nil || b.Len() > 2<<20 { // фотографии без потерь слишком тяжелы для Wi-Fi
+			f.png = jpg(img, 95)
+		} else {
+			f.png = b.Bytes()
+		}
+	}
+	return f.png
+}
+
+// snap снимает область m рабочего стола или, если задано win, отдельное окно: даже закрытое другими.
+func snap(width int, m rect, win uintptr, after func(dc uintptr, w, h int)) *image.RGBA {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	sw, sh := int(m.R-m.L), int(m.B-m.T)
@@ -898,18 +961,7 @@ func grab(width int, m rect, win uintptr, after func(dc uintptr, w, h int)) []by
 	for i := 0; i < len(src); i += 4 {
 		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = src[i+2], src[i+1], src[i], 255
 	}
-	q := 72
-	switch {
-	case width <= 480:
-		q = 52
-	case width >= 1200:
-		q = 85
-	}
-	var b bytes.Buffer
-	if jpeg.Encode(&b, img, &jpeg.Options{Quality: q}) != nil {
-		return nil
-	}
-	return b.Bytes()
+	return img
 }
 
 // ---- программы ----

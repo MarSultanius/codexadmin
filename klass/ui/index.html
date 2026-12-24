@@ -44,8 +44,9 @@ dialog{border:1px solid var(--line);border-radius:10px;background:var(--card);co
 dialog::backdrop{background:#000a}dialog h2{font-size:1.3rem;margin-bottom:.7rem}
 .f{display:grid;gap:.25rem;margin:.6rem 0}.row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}.row>label:not(.f){display:flex;gap:.35rem;align-items:center}
 .code{font:600 1.35rem Consolas,monospace;overflow-wrap:anywhere;user-select:all}
-#view{position:fixed;inset:0;z-index:7;background:var(--card);display:grid;grid-template-rows:auto minmax(0,1fr)}
-#view .bar{display:flex;gap:.6rem;align-items:center;padding:.5rem 1rem;flex-wrap:wrap}
+#view{position:fixed;inset:0;z-index:7;background:var(--screen);display:grid;grid-template-rows:minmax(0,1fr)}
+#view .bar{position:absolute;top:0;left:0;right:0;z-index:1;display:flex;gap:.6rem;align-items:center;padding:.5rem 1rem;flex-wrap:wrap;background:var(--card);box-shadow:0 2px 12px #0006;transition:transform .15s}
+#view .bar.away:not(:hover):not(:focus-within){transform:translateY(-100%)}
 #stage{background:var(--screen);display:grid;place-items:center;min-height:0;color:#dfe5e1;overflow:hidden}
 #stage img{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;user-select:none}
 #stage.ctl{outline:4px solid var(--warn);outline-offset:-4px;cursor:crosshair}
@@ -187,7 +188,7 @@ const moreItems = seats => [
   ['Заблокировать экраны', powerAsk(seats, 'lock', 'Заблокировать экраны')], ['Усыпить', powerAsk(seats, 'sleep', 'Усыпить')], ['Перезагрузить', powerAsk(seats, 'restart', 'Перезагрузить')], ['Выключить', powerAsk(seats, 'shutdown', 'Выключить')], ['Отменить выключение', act(seats, 'power', { op: 'cancel' })]];
 const mainMenu = e => menu(e, [
   ['Общие запреты', rulesDialog], S.undo && ['Отменить последнее правило', run(async () => { await api('undo'); toast('Последнее изменение правил отменено'); })], '-',
-  me.admin && ['Установщик для учеников', run(kitDialog), !S.kit], me.admin && S.seats.some(old) && ['Обновить ноутбуки учеников', updateSeats(S.seats.filter(old).map(v => v.seat))], ['Настройки', () => settings('Категории')], ['Журнал CSV', run(journal)], '-',
+  me.admin && ['Установщик для учеников', run(kitDialog), !S.kit], me.admin && S.signed && S.seats.some(old) && ['Обновить ноутбуки учеников', updateSeats(S.seats.filter(old).map(v => v.seat))], ['Настройки', () => settings('Категории')], ['Журнал CSV', run(journal)], '-',
   ...[['', 'Плитка 4 × 2'], ['c3', 'Плитка 3 × 3'], ['c2', 'Крупно, 2 в ряд']].map(([v, t]) => [t, () => { store('grid', v); draw(); }]),
   [store('only') ? 'Показать все места' : 'Только места, где нужно внимание', () => { store('only', store('only') ? '' : '1'); draw(); }],
   [store('mute') ? 'Включить звук уведомлений' : 'Выключить звук уведомлений', () => store('mute', store('mute') ? '' : '1')], '-',
@@ -354,12 +355,12 @@ const icon = (cls) => { // форма различает состояние бе
   s.append(p); return s;
 };
 const level = s => s === 'На связи' ? 'good' : /неполные|заблокирован|входа|обновление/.test(s) ? 'wrn' : 'err';
-const advice = { 'Нет связи': 'Ноутбук выключен или не в сети', 'Нужно обновление': 'Нажмите «Обновить ноутбуки» вверху', 'Нет входа': 'Включён, но в Windows никто не вошёл', 'Не подключено': 'Место без ноутбука', 'Экран заблокирован': 'Ученик должен разблокировать Windows' };
+const advice = { 'Нет связи': 'Ноутбук выключен или не в сети', 'Нужно обновление': 'Обновите программу на этом ноутбуке', 'Нет входа': 'Включён, но в Windows никто не вошёл', 'Не подключено': 'Место без ноутбука', 'Экран заблокирован': 'Ученик должен разблокировать Windows' };
 
 function makeCard(n) {
   const c = cards[n] = {}, box = h('input', { type: 'checkbox', onchange: () => { box.checked ? sel.add(n) : sel.delete(n); draw(); }, ariaLabel: `Выбрать место ${nn(n)}` });
   c.box = box; c.alias = h('b'); c.tech = h('span.tech'); c.img = h('img', { alt: `Экран места ${nn(n)}`, hidden: true }); c.msg = h('span'); c.age = h('span.age', { hidden: true });
-  c.scr = h('button.scr', { type: 'button', ondblclick: () => openView(n), onkeydown: e => { if (e.key === 'Enter') openView(n); }, onclick: e => { if (e.detail) { sel.has(n) ? sel.delete(n) : sel.add(n); draw(); } }, title: 'Двойной щелчок или Enter: управлять ноутбуком. Один щелчок: выбрать' }, c.msg, c.img, c.age);
+  c.scr = h('button.scr', { type: 'button', ondblclick: () => openView(n), onkeydown: e => { if (e.key === 'Enter') openView(n); }, onclick: e => { if (e.detail) { sel.has(n) ? sel.delete(n) : sel.add(n); draw(); } }, title: 'Двойной щелчок или Enter: смотреть на весь экран. Один щелчок: выбрать' }, c.msg, c.img, c.age);
   c.st = h('div.st'); c.what = h('div'); c.acts = h('div.acts');
   const top = h('div.top', { draggable: true, title: 'Перетащите, чтобы поменять карточки местами',
     ondragstart: e => e.dataTransfer.setData('text/klass', n), ondragover: e => e.preventDefault(),
@@ -369,7 +370,7 @@ function makeCard(n) {
   c.put = (k, v, f) => { const j = JSON.stringify(v); if (c.set[k] !== j) { c.set[k] = j; f(); } }; // не перерисовывать под курсором
   return c.el;
 }
-const seatItems = n => { const on = !!live(n), one = [n]; return [['Управлять', () => openView(n), !on], ['Только смотреть', () => openView(n, false), !on], ['Сведения и правила', () => openPanel(n)], ['Ограничить', () => limitDialog(one, seat(n).state?.domain)], ['Сообщение', () => textDialog('Сообщение', 'Текст сообщения', 'message', [], one), !on], ['Показать его работу классу', () => demoDialog(online().filter(x => x !== n), n), !on], '-', ...moreItems(one)]; };
+const seatItems = n => { const on = !!live(n), one = [n]; return [['Смотреть экран', () => openView(n), !on], ['Управлять', () => openView(n, true), !on], ['Сведения и правила', () => openPanel(n)], ['Ограничить', () => limitDialog(one, seat(n).state?.domain)], ['Сообщение', () => textDialog('Сообщение', 'Текст сообщения', 'message', [], one), !on], ['Показать его работу классу', () => demoDialog(online().filter(x => x !== n), n), !on], '-', ...moreItems(one)]; };
 const care = v => { const s = v.state || {}; return !!(s.need || s.asks?.length || (v.online && v.status !== 'На связи')); };
 const news = []; let seen = null;
 function gather() { // новые события и просьбы; уже виденное после перезапуска окна не звучит
@@ -384,7 +385,7 @@ function gather() { // новые события и просьбы; уже ви�
 let ac; const beep = k => { try { ac ??= new AudioContext(); const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = k === 'need' || k === 'ask' ? 880 : 520; g.gain.setValueAtTime(.08, ac.currentTime); g.gain.exponentialRampToValueAtTime(.001, ac.currentTime + .25); o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime + .25); } catch {} };
 function draw() {
   if (!S?.cfg) return;
-  const bound = S.seats.filter(s => s.bound), stale = me.admin && S.kit ? S.seats.filter(old).map(v => v.seat) : [];
+  const bound = S.seats.filter(s => s.bound), stale = me.admin && S.signed ? S.seats.filter(old).map(v => v.seat) : [];
   $('ready').textContent = bound.length ? `На связи ${online().length} из ${bound.length}` : '';
   const fresh = news.filter(x => x.fresh).length, evb = h('button', { type: 'button', onclick: () => { open = open === -1 ? 0 : -1; news.forEach(x => x.fresh = false); draw(); } }, 'События', fresh > 0 && h('span.dot', {}, fresh));
   once('hbtn', [stale, S.demo, S.poll?.id, fresh], () => [stale.length && btn(`Обновить ноутбуки (${stale.length})`, updateSeats(stale), 'main'), evb, S.demo && btn(S.demo.pause ? 'Продолжить показ' : 'Пауза показа', run(() => api('demopause', !S.demo.pause))), S.poll && btn('Ответы', pollResult), S.demo && btn('Остановить показ', run(() => api('demooff')), 'main'), btn('Меню', mainMenu)]);
@@ -404,8 +405,8 @@ function draw() {
     c.what.title = adv;
     c.msg.textContent = on ? 'Загрузка экрана' : v.status;
     if (!on) { clearImg(c); }
-    c.put('acts', [v.bound, on], () => c.acts.replaceChildren(...(v.bound ? [['Управлять', () => openView(n)], ['Подробно', () => openPanel(n)], ['Ещё', e => menu(e, seatItems(n))]]
-      .map(([t, f]) => btn(t, f, '', { disabled: t === 'Управлять' && !on })) : [btn('Подключить ноутбук', () => bindDialog(n))])));
+    c.put('acts', [v.bound, on], () => c.acts.replaceChildren(...(v.bound ? [['Смотреть', () => openView(n)], ['Подробно', () => openPanel(n)], ['Ещё', e => menu(e, seatItems(n))]]
+      .map(([t, f]) => btn(t, f, '', { disabled: t === 'Смотреть' && !on })) : [btn('Подключить ноутбук', () => bindDialog(n))])));
   }
   once('foot', [targets(), sel.size], () => {
     const k = sel.size, s = targets(), b = (t, f, cls) => btn(t, f, cls, { disabled: !s.length });
@@ -443,7 +444,7 @@ function drawPanel() {
       s.need && h('p', {}, h('strong', {}, s.need + ' '), btn('Готово', run(() => cmd([n], 'handDown')))),
       s.asks?.length && h('h3', {}, 'Просит открыть'),
       s.asks?.length && h('ul', {}, s.asks.map(x => li(x, '', btn('На 5 минут', run(async () => { await allowAll(x, [n], 5)(); await cmd([n], 'handDown'); })), btn('Всему классу', run(async () => { await allowAll(x, ALL, 0)(); await cmd([n], 'handDown'); })), btn('Отказать', run(() => cmd([n], 'handDown')))))),
-      on && h('h3', {}, 'Программы'), on && (Array.isArray(appsList) ? h('ul', {}, appsList.map(a => li(a.title, a.active ? 'на экране' : a.min ? 'свёрнута' : 'открыта', btn('Закрыть', run(async () => { await cmd([n], 'closeApp', { app: a.key }); setTimeout(() => loadTabs(n), 1200); })), btn('Запретить', () => limitDialog([n], '', 'app', a.key))))) : h('p.mute', {}, appsList || 'Запрашиваем список')), on && btn('Обновить', () => loadTabs(n)),
+      on && h('h3', {}, 'Программы'), on && (Array.isArray(appsList) ? h('ul', {}, appsList.map(a => li(a.title, a.active ? 'на экране' : a.min ? 'свёрнута' : 'открыта', btn('Закрыть', () => dialog(`Закрыть программу «${a.title}»?`, [h('p', {}, 'Если она не закроется сама, будет закрыта принудительно: несохранённая работа пропадёт.')], 'Закрыть', async () => { await cmd([n], 'closeApp', { app: a.key }); setTimeout(() => loadTabs(n), 1200); }, 'bad')), btn('Запретить', () => limitDialog([n], '', 'app', a.key))))) : h('p.mute', {}, appsList || 'Запрашиваем список')), on && btn('Обновить', () => loadTabs(n)),
       on && s.tabs >= 0 && h('h3', {}, 'Вкладки'), on && s.tabs >= 0 && (Array.isArray(tabs) ? h('ul', {}, tabs.map((x, i) => li(`${i + 1}. ${x.host}`, x.title, btn('Закрыть', run(async () => { await cmd([n], 'closeTab', { tab: String(x.id) }); loadTabs(n); })), btn('Запретить', () => limitDialog([n], x.host))))) : h('p.mute', {}, tabs || 'Запрашиваем список')),
       s.sites?.length && h('h3', {}, 'Сайты сейчас'), s.sites?.length && h('ul', {}, s.sites.slice(0, 12).map(x => li(x, '', btn('Запретить', () => limitDialog([n], x))))),
       s.blocked?.length && h('h3', {}, 'Закрыто строгим режимом'), s.blocked?.length && h('p.mute', {}, 'Сюда попадают и служебные адреса страниц. Если задание открылось не полностью, разрешите нужный.'), s.blocked?.length && h('ul', {}, s.blocked.slice(0, 15).map(x => li(x, '', btn('Разрешить всем', allowAll(x, ALL, 0))))),
@@ -451,7 +452,7 @@ function drawPanel() {
         r.effect === 'block' && btn('Исключение 5 мин', run(() => api('rule', { ...rule([n], r.kind, 'except', r.id), minutes: 5 })), '', { title: 'Приостановить это правило только здесь' }), btn('Отменить', drop(r.id, r.seats)))),
         [...cats].map(([k, rs]) => li(k.replace(/, места.*/, ''), `правил: ${rs.length}, ${till(rs[0])}`, /, места /.test(k) ? btn('Отменить', drop('cat:' + k, rs[0].seats)) : btn('Изменить', rulesDialog)))) : h('p.mute', {}, 'Запретов нет.'),
       S.lesson.strict && h('p.mute', {}, 'Открыты только разрешённые сайты.'),
-      v.online && h('h3', {}, 'Ноутбук'), v.online && h('p.mute', {}, tech), old(v) && me.admin && S.kit && h('p', {}, btn('Обновить программу', updateSeats([n]), 'main')),
+      v.online && h('h3', {}, 'Ноутбук'), v.online && h('p.mute', {}, tech), old(v) && me.admin && S.signed && h('p', {}, btn('Обновить программу', updateSeats([n]), 'main')),
       h('p', {}, me.admin && v.bound && btn('Освободить место', () => bindDialog(n)))];
   });
 }
@@ -467,8 +468,8 @@ async function journal() {
 }
 
 // ---- кадры ----
-async function frame(n, w, mon = 0) {
-  const r = await fetch(`/api/frame?seat=${n}&w=${w}&mon=${mon}`, { headers: { 'X-Klass': token } });
+async function frame(n, w, mon = 0, sharp = 0) {
+  const r = await fetch(`/api/frame?seat=${n}&w=${w}&mon=${mon}&sharp=${sharp}`, { headers: { 'X-Klass': token } });
   if (!r.ok) throw new Error(await r.text());
   return URL.createObjectURL(await r.blob());
 }
@@ -476,7 +477,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function thumbs(n) {
   for (const c = cards[n]; ; await sleep(1300)) {
     if (!S || !live(n) || viewing || document.hidden) continue;
-    try { const u = await frame(n, 400); clearImg(c); c.url = u; c.img.src = u; c.img.hidden = c.age.hidden = false; c.at = Date.now(); }
+    try { const u = await frame(n, 640); clearImg(c); c.url = u; c.img.src = u; c.img.hidden = c.age.hidden = false; c.at = Date.now(); }
     catch { if (Date.now() - (c.at || 0) > 6000) clearImg(c); }
   }
 }
@@ -489,17 +490,22 @@ const inert = on => { for (const e of document.querySelectorAll('header,main,foo
 function fullscreen() {
   document.documentElement.requestFullscreen?.().then(() => navigator.keyboard?.lock?.()).catch(() => {});
 }
-// Ширина кадра под реальный экран преподавателя: чёткость вместо растянутого 480p.
-const viewW = () => Math.min(2560, Math.max(1280, Math.round(($('stage').clientWidth || 1280) * (window.devicePixelRatio || 1))));
-function openView(n, take = true) {
+// Кадр просим ровно того размера, в каком он встанет на экран: без второго сжатия буквы не расплываются.
+// Ноутбук ученика не отдаёт шире 1920 и шире своего экрана.
+const viewW = () => { const s = $('stage'), k = vimg.naturalWidth ? vimg.naturalHeight / vimg.naturalWidth : 9 / 16; return s.clientWidth ? Math.min(1920, Math.max(640, Math.round(Math.min(s.clientWidth, s.clientHeight / k) * (window.devicePixelRatio || 1)))) : 1920; };
+let barTimer;
+function showBar(ms = 2500) { $('vbar').classList.remove('away'); clearTimeout(barTimer); barTimer = setTimeout(() => $('vbar').classList.add('away'), ms); }
+// При управлении верх экрана ученика нужен преподавателю, поэтому панель зовёт только самый край.
+$('view').addEventListener('pointermove', e => { if (!ctl || e.clientY <= 2) showBar(); });
+function openView(n, take = false) {
   if (!live(n)) return toast(`Место ${nn(n)}: ${advice[seat(n).status] || seat(n).status}`);
-  viewing = n; ctl = ''; mon = 0; $('stage').replaceChildren('Загрузка экрана'); $('view').hidden = false; inert(true); if (!document.fullscreenElement) fullscreen(); vbar(); $('stage').focus();
+  viewing = n; ctl = ''; mon = 0; $('stage').replaceChildren('Загрузка экрана'); $('view').hidden = false; inert(true); if (!document.fullscreenElement) fullscreen(); vbar(); showBar(4000); $('stage').focus();
   if (take) setCtl('exclusive');
   (async () => {
     let url;
     while (viewing === n) {
       const t = Date.now();
-      try { const u = await frame(n, viewW(), mon); if (viewing !== n) { URL.revokeObjectURL(u); break; } vimg.src = u; await vimg.decode().catch(() => {}); if (url) URL.revokeObjectURL(url); url = u; if (!vimg.isConnected) $('stage').replaceChildren(vimg); }
+      try { const u = await frame(n, viewW(), mon, 1); if (viewing !== n) { URL.revokeObjectURL(u); break; } vimg.src = u; await vimg.decode().catch(() => {}); if (url) URL.revokeObjectURL(url); url = u; if (!vimg.isConnected) $('stage').replaceChildren(vimg); }
       catch (e) { $('stage').replaceChildren('Экран недоступен: ' + e.message); await sleep(700); }
       await sleep(Math.max(0, 60 - (Date.now() - t)));
     }
@@ -510,7 +516,7 @@ const setCtl = run(async mode => {
   const n = viewing; letGo(); ctl = ''; vbar(mode ? 'Подтверждаем управление' : '');
   const r = (await api('cmd', { seats: [n], type: 'control', args: { mode } }))[n];
   if (r.status === 'Применено') { ctl = viewing === n ? mode : ''; ctlAt = Date.now(); if (mode && viewing !== n) await api('cmd', { seats: [n], type: 'control', args: { mode: '' } }); } else toast(`${r.status}: ${r.reason}`);
-  vbar(); $('stage').focus();
+  vbar(); showBar(); $('stage').focus();
 });
 let ctlAt = 0, vmemo;
 function vbar(wait = '') {
@@ -527,7 +533,7 @@ function vbar(wait = '') {
     mons > 1 && !ctl ? btn(`Монитор ${mon + 1} из ${mons}`, () => { mon = (mon + 1) % mons; vbar(); }) : '', ...(ctl ? [] : [btn('Предыдущий', () => step(-1), '', { title: 'Стрелка влево' }), btn('Следующий', () => step(1), '', { title: 'Стрелка вправо' })]),
     btn('Закрыть экран', closeView));
 }
-function step(d) { const a = ALL.filter(live), i = a.indexOf(viewing); if (a.length > 1) { viewing = 0; vmemo = ''; openView(a[(i + d + a.length) % a.length], false); } }
+function step(d) { const a = ALL.filter(live), i = a.indexOf(viewing); if (a.length > 1) { viewing = 0; vmemo = ''; openView(a[(i + d + a.length) % a.length]); } }
 function closeView() { if (ctl) setCtl(''); viewing = 0; ctl = ''; $('view').hidden = true; inert(false); vmemo = ''; navigator.keyboard?.unlock?.(); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); }
 function pos(e) { // координаты внутри картинки с учётом полей object-fit
   const b = vimg.getBoundingClientRect(), k = Math.min(b.width / vimg.naturalWidth, b.height / vimg.naturalHeight), w = vimg.naturalWidth * k, H = vimg.naturalHeight * k;

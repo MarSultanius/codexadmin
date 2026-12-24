@@ -19,7 +19,7 @@ data = dict(now=now, user="t", lesson=dict(id="l", profile="Класс", teacher
             cfg=dict(templates=[dict(name="Класс", strict=False, netoff=False, appsonly=False, noclip=False, allow=["blockly.games"], block=[], cats=["Игры"], apps=["steam"])],
               cats=[dict(name=x, sites=["example.org", "*games*"]) for x in ("Игры", "Социальные сети", "Искусственный интеллект", "Калькуляторы")],
               phrases=["Вернись к заданию", "Сохрани свою работу"], order=list(range(1, 9))),
-            undo=True, demo=None, version="0.4", kit=True, poll=dict(id="p", q="Всё понятно в задании 4?", opts=["Да", "Частично", "Нет"], seats=[1, 2, 3, 5], votes={"1": 1, "2": 3, "3": 1}), jobs=[dict(id="1", seat=1, name="Проект/main.py", done=4, total=10, state="идёт", note=""), dict(id="2", seat=2, name="Задание.docx", done=1, total=1, state="готово", note="")],
+            undo=True, demo=None, version="0.4", kit=True, signed=True, poll=dict(id="p", q="Всё понятно в задании 4?", opts=["Да", "Частично", "Нет"], seats=[1, 2, 3, 5], votes={"1": 1, "2": 3, "3": 1}), jobs=[dict(id="1", seat=1, name="Проект/main.py", done=4, total=10, state="идёт", note=""), dict(id="2", seat=2, name="Задание.docx", done=1, total=1, state="готово", note="")],
             apps=[dict(id="calc", title="Калькулятор"), dict(id="chrome", title="Google Chrome", browser=True), dict(id="steam", title="Steam")])
 idle = data | dict(rules=[], poll=None, seats=[seat(1), *(seat(n, "Не подключено", False, bound=False) for n in range(2, 9))])
 tabs = [dict(id=1, host="example.org", title="Задание 4. Циклы", active=True), dict(id=2, host="games.example.org", title="Игры онлайн", active=False)]
@@ -72,9 +72,13 @@ with sync_playwright() as p:
     menu = lambda item: lambda pg: (pg.get_by_role("button", name="Меню").click(), pg.get_by_role("menuitem", name=item).click())
     setting = lambda t: lambda pg: (menu("Настройки")(pg), pg.get_by_role("button", name=t, exact=True).click())
     pick = lambda pg: pg.locator(".scr").nth(1).click()
-    def control(pg):  # двойной щелчок сразу даёт управление; клавиши уходят ученику, Ctrl+C отпускается в любом порядке
+    def control(pg):  # двойной щелчок только показывает экран, управление — по кнопке; клавиши уходят ученику, Ctrl+C отпускается в любом порядке
         sent = []; pg.on("request", lambda r: sent.append(r.post_data_json) if r.url.endswith(("/cmd", "/input")) else None)
-        pg.locator(".scr").nth(4).dblclick(); pg.get_by_text("Управляете вы").wait_for()
+        pg.locator(".scr").nth(4).dblclick(); pg.get_by_role("button", name="Управлять", exact=True).wait_for(); pg.wait_for_timeout(600)
+        assert not sent, "просмотр не должен забирать управление: %s" % sent
+        assert pg.evaluate("document.querySelector('#stage').clientHeight === innerHeight"), "картинка не на весь экран"
+        pg.wait_for_timeout(4200); assert pg.evaluate("document.querySelector('#vbar').getBoundingClientRect().bottom <= 0"), "панель не спряталась"
+        pg.mouse.move(600, 300); pg.wait_for_timeout(300); pg.get_by_role("button", name="Управлять", exact=True).click(); pg.get_by_text("Управляете вы").wait_for()
         pg.evaluate("dispatchEvent(new KeyboardEvent('keydown', { key: 'ы', keyCode: 83 }))"); pg.keyboard.down("Control"); pg.keyboard.down("c"); pg.keyboard.up("Control"); pg.keyboard.up("c"); pg.keyboard.press("Escape"); pg.keyboard.press("Space")
         pg.keyboard.down("Alt"); pg.keyboard.down("Shift"); pg.keyboard.up("Shift"); pg.keyboard.up("Alt")  # смена языка: отдельная команда lang, сами Alt/Shift ученику не уходят
         pg.keyboard.down("Shift"); pg.keyboard.press("A"); pg.keyboard.up("Shift")  # Shift+буква: модификатор придержан и отправлен вместе с буквой
@@ -90,7 +94,7 @@ with sync_playwright() as p:
         after = order[i + 2:]; assert after.index(("key", 17)) < after.index(("down", None)), "Ctrl должен уйти раньше щелчка %s" % after
         assert {"down", "up"} <= {e["k"] for e in ev} and pg.evaluate("!!document.fullscreenElement"), "мышь или весь экран"
     def back(pg):
-        pg.locator(".scr").nth(4).dblclick(); pg.get_by_role("button", name="Вернуть управление").click(); pg.get_by_role("button", name="Управлять вместе").wait_for(); pg.keyboard.press("Escape"); pg.locator("#view").wait_for(state="hidden")
+        pg.locator(".scr").nth(4).dblclick(); pg.get_by_role("button", name="Управлять", exact=True).click(); pg.get_by_role("button", name="Вернуть управление").click(); pg.get_by_role("button", name="Управлять вместе").wait_for(); pg.keyboard.press("Escape"); pg.locator("#view").wait_for(state="hidden")
     shot("1366-класс", 1366, 768)
     shot("1366-обновить", 1366, 768, data | dict(seats=stale, poll=None))
     shot("1366-управление", 1366, 768, act=control)

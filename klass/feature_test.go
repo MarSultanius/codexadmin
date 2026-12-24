@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"image"
+	"image/png"
+	"net/http"
 	"os"
+	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
@@ -193,5 +198,75 @@ func TestPrivateHost(t *testing.T) { // служба работает от SYSTE
 	}
 	if privateHost("8.8.8.8") || privateHost("example.org") {
 		t.Error("внешний адрес")
+	}
+}
+
+func TestSharpFrames(t *testing.T) { // движение — JPEG, замерший экран — точная копия
+	var f sharpFrames
+	img := image.NewRGBA(image.Rect(0, 0, 64, 32))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i*7) | 0x0f
+		if i%4 == 3 {
+			img.Pix[i] = 255
+		}
+	}
+	same := func() *image.RGBA { c := *img; c.Pix = append([]byte(nil), img.Pix...); return &c }
+	if b := f.encode(same()); http.DetectContentType(b) != "image/jpeg" {
+		t.Fatal("новый кадр не JPEG")
+	}
+	b := f.encode(same())
+	got, err := png.Decode(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 64; x++ {
+			if r, g, bl, _ := got.At(x, y).RGBA(); byte(r>>8) != img.RGBAAt(x, y).R || byte(g>>8) != img.RGBAAt(x, y).G || byte(bl>>8) != img.RGBAAt(x, y).B {
+				t.Fatal("кадр без потерь отличается")
+			}
+		}
+	}
+	img.Pix[0] ^= 0xff
+	if b := f.encode(same()); http.DetectContentType(b) != "image/jpeg" {
+		t.Fatal("изменившийся кадр не JPEG")
+	}
+}
+
+// stubbornAgent отвечает, что программа не закрылась: спрашивает о сохранении.
+type stubbornAgent struct{ c *Client }
+
+func (a stubbornAgent) send(m Msg) error {
+	if m.Cmd != nil {
+		go func() {
+			a.c.mu.Lock()
+			defer a.c.mu.Unlock()
+			a.c.acks[m.Cmd.ID] <- Ack{Status: stPartial}
+		}()
+	}
+	return nil
+}
+
+func TestCloseForced(t *testing.T) { // приказ преподавателя сильнее вопроса «сохранить?»
+	cmd := exec.Command("ping", "-n", "60", "127.0.0.1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	c := newClient(t.TempDir(), ClientCfg{})
+	c.agent = stubbornAgent{c}
+	pid := uint32(cmd.Process.Pid)
+	c.apps.procs[pid] = &proc{names: []string{"ping.exe"}}
+	if a := c.closePids([]uint32{pid}, false); a.Status != stPartial {
+		t.Fatal("без приказа программу не убивают", a)
+	}
+	if a := c.closePids([]uint32{pid}, true); a.Status != stApplied {
+		t.Fatal(a)
+	}
+	done := make(chan struct{})
+	go func() { cmd.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("программа жива")
 	}
 }

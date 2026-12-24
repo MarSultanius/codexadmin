@@ -342,7 +342,7 @@ func (c *Coord) collect(seat int, dir string) {
 		j.State, j.Note, res = "ошибка", err.Error(), stRejected
 	}
 	c.job(j)
-	c.log.add(Event{Author: c.who(), Seat: seat, Type: "Собрать работы", Result: res})
+	c.log.add(Event{Author: c.who(), Seat: seat, Type: "Собрать работы", Result: res, Reason: j.Note})
 }
 
 var notName = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]+`)

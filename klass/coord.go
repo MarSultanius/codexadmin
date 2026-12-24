@@ -611,7 +611,7 @@ func (c *Coord) dropRule(id string) error {
 }
 
 var cmdTypes = []string{"listTabs", "closeTab", "openURL", "closeApp", "attention", "attentionOff", "message", "control", "handDown",
-	"closeOthers", "listApps", "launch", "volume", "askShare", "filePut", "fileList", "fileGet", "power", "poll", "pollOff", "update"}
+	"closeOthers", "listApps", "launch", "volume", "filePut", "fileList", "fileGet", "power", "poll", "pollOff", "update"}
 
 // command отправляет разовую команду и ждёт подтверждения. Отключённому месту
 // она не достаётся и позже не воспроизводится.
@@ -646,6 +646,10 @@ func (c *Coord) quiet(seat int, typ string, args map[string]string) Ack {
 		}
 		return fail("нет связи")
 	}
+	if timed(k.state.Client) && !slices.Contains(anytime, typ) {
+		c.mu.Unlock()
+		return fail("на ноутбуке старая версия: откройте на нём новый KlassStudent.exe и нажмите «Обновить»")
+	}
 	if typ == "control" && args["mode"] != "" {
 		if prev := c.ctlSeat; prev != 0 && prev != seat {
 			c.mu.Unlock()
@@ -676,7 +680,7 @@ func (c *Coord) quiet(seat int, typ string, args map[string]string) Ack {
 	return a
 }
 
-func (c *Coord) getFrame(seat, width, mon int) ([]byte, error) {
+func (c *Coord) getFrame(seat, width, mon int, sharp bool) ([]byte, error) {
 	c.mu.Lock()
 	k, l := c.conns[seat], c.st.Lesson
 	c.mu.Unlock()
@@ -692,7 +696,7 @@ func (c *Coord) getFrame(seat, width, mon int) ([]byte, error) {
 	case <-k.frame:
 	default:
 	}
-	if err := k.send(Msg{T: "frame", Width: width, Mon: mon}); err != nil {
+	if err := k.send(Msg{T: "frame", Width: width, Mon: mon, Sharp: sharp}); err != nil {
 		return nil, err
 	}
 	select {

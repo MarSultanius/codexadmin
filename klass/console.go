@@ -184,7 +184,7 @@ func (c *Coord) view() map[string]any {
 	if rules == nil {
 		rules = []TRule{}
 	}
-	return map[string]any{"now": nowMs(), "user": c.user, "lesson": c.st.Lesson, "rules": rules, "seats": seats, "control": c.ctlSeat, "apps": catalog, "jobs": append([]Job{}, c.jobs...), "demo": demo, "poll": poll, "kit": len(studentBin) > 0, "version": version, "undo": c.undo != nil, "cfg": c.st.Cfg}
+	return map[string]any{"now": nowMs(), "user": c.user, "lesson": c.st.Lesson, "rules": rules, "seats": seats, "control": c.ctlSeat, "apps": catalog, "jobs": append([]Job{}, c.jobs...), "demo": demo, "poll": poll, "kit": len(studentBin) > 0, "signed": studentSigned, "version": version, "undo": c.undo != nil, "cfg": c.st.Cfg}
 }
 
 func (a *api) handler() http.Handler {
@@ -501,12 +501,12 @@ func (a *api) handler() http.Handler {
 		seat, _ := strconv.Atoi(r.FormValue("seat"))
 		mon, _ := strconv.Atoi(r.FormValue("mon"))
 		width, _ := strconv.Atoi(r.FormValue("w"))
-		b, err := c.getFrame(seat, width, mon)
+		b, err := c.getFrame(seat, width, mon, r.FormValue("sharp") == "1")
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
-		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Content-Type", http.DetectContentType(b))
 		w.Write(b)
 	})
 	mux.HandleFunc("/api/journal", func(w http.ResponseWriter, r *http.Request) {

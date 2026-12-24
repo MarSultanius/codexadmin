@@ -28,7 +28,8 @@ type Msg struct {
 	Width  int        `json:"width,omitempty"`
 	Mon    int        `json:"mon,omitempty"`
 	Text   string     `json:"text,omitempty"`
-	Data   []byte     `json:"data,omitempty"` // звук показа; Width — частота
+	Data   []byte     `json:"data,omitempty"`  // звук показа; Width — частота
+	Sharp  bool       `json:"sharp,omitempty"` // кадр для просмотра на весь экран
 }
 
 type Cmd struct {

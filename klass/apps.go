@@ -108,6 +108,7 @@ type proc struct {
 	parent uint32
 	born   time.Time
 	asked  time.Time // когда в последний раз просили закрыть
+	warned time.Time // когда попросили впервые
 }
 
 func (p *proc) is(target string) bool {
@@ -391,7 +392,7 @@ func (c *Client) watchApps() {
 	a := c.agent
 	c.mu.Unlock()
 
-	ask, still := map[string][]uint32{}, map[string]bool{}
+	ask, still, over := map[string][]uint32{}, map[string]bool{}, map[string]bool{}
 	type hit struct{ key, title, reason string }
 	var hits []hit
 	c.apps.mu.Lock()
@@ -405,6 +406,7 @@ func (c *Client) watchApps() {
 			ban, at = &Rule{Reason: "Открыты только разрешённые программы"}, start["only"]
 		}
 		if ban == nil || slices.Contains(protected, p.names[0]) {
+			p.warned = time.Time{}
 			continue
 		}
 		title := appTitle(p.key())
@@ -424,6 +426,10 @@ func (c *Client) watchApps() {
 			hits = append(hits, hit{p.key(), title, t + ". " + ban.Reason})
 			continue
 		}
+		if p.warned.IsZero() {
+			p.warned = now
+		}
+		over[p.key()] = over[p.key()] || now.Sub(p.warned) > 30*time.Second
 		if now.Sub(p.asked) > 5*time.Second {
 			p.asked = now
 			ask[p.key()] = append(ask[p.key()], pid)
@@ -445,8 +451,8 @@ func (c *Client) watchApps() {
 			go a.send(Msg{T: "note", Text: h.title + ": запуск запрещён" + h.reason})
 		}
 	}
-	for _, ps := range ask {
-		go c.closePids(ps)
+	for k, ps := range ask {
+		go c.closePids(ps, over[k])
 	}
 }
 
@@ -465,7 +471,7 @@ func (w *appWatch) childOfAllowed(rules []Rule, p *proc) bool {
 	return false
 }
 
-// closeApp штатно просит программу закрыться и проверяет, что вышло.
+// closeApp: приказ преподавателя. Сначала обычная просьба закрыться, потом принудительно.
 func (c *Client) closeApp(target string) Ack {
 	if err := validApp(target); err != nil {
 		return Ack{Status: stRejected, Reason: err.Error()}
@@ -474,16 +480,28 @@ func (c *Client) closeApp(target string) Ack {
 	if len(pids) == 0 {
 		return Ack{Status: stApplied, Reason: "программа не запущена"}
 	}
-	return c.closePids(pids)
+	return c.closePids(pids, true)
 }
 
-func (c *Client) closePids(pids []uint32) Ack {
+func (c *Client) closePids(pids []uint32, force bool) Ack {
 	var s []string
 	for _, p := range pids {
 		s = append(s, strconv.Itoa(int(p)))
 	}
 	cid := randHex(6)
 	r := c.askAgent(Msg{T: "cmd", Cmd: &Cmd{ID: cid, Type: "closePids", Args: map[string]string{"pids": strings.Join(s, ",")}}}, cid, 6*time.Second)
+	if force && r.Status == stPartial { // вопрос «сохранить?» не должен отменять приказ преподавателя
+		r = Ack{Status: stApplied, Reason: "закрыта принудительно"}
+		c.apps.mu.Lock()
+		for _, pid := range pids {
+			if p := c.apps.procs[pid]; p != nil && !slices.Contains(protected, p.names[0]) {
+				if err := kill(pid); err != nil {
+					r = Ack{Status: stPartial, Reason: "программа не закрылась: " + err.Error()}
+				}
+			}
+		}
+		c.apps.mu.Unlock()
+	}
 	if r.Status == stApplied {
 		// Окон больше нет, но Windows держит упакованное приложение в фоне.
 		c.apps.mu.Lock()

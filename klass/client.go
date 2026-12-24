@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const version = "0.4.1"
+const version = "0.4.2"
 
 type ClientCfg struct {
 	Server        string // имя или адрес ноутбука преподавателя с портом
@@ -438,11 +438,7 @@ func (c *Client) exec(cmd Cmd) Ack {
 	if a == nil || session != "ok" {
 		return rej("на ноутбуке никто не вошёл в Windows")
 	}
-	wait := 6 * time.Second
-	if cmd.Type == "askShare" {
-		wait = 10 * time.Second
-	}
-	return c.askAgent(Msg{T: "cmd", Cmd: &cmd}, cmd.ID, wait)
+	return c.askAgent(Msg{T: "cmd", Cmd: &cmd}, cmd.ID, 6*time.Second)
 }
 
 func (c *Client) extAlive() bool {
@@ -579,7 +575,7 @@ func (c *Client) state() State {
 		}
 	}
 	for _, t := range c.openBanned {
-		s.Pending = append(s.Pending, t+" ещё открыта. Ученику предложено закрыть.")
+		s.Pending = append(s.Pending, t+" ещё открыта. Через полминуты закроется сама.")
 	}
 	slices.Sort(s.Pending)
 	return s

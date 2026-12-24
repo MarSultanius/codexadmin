@@ -26,6 +26,9 @@ const (
 // updKey — открытая половина ключа выпуска. Закрытая лежит вне репозитория (tools/release).
 var updKey = "24b6d27fe74b5fb2ed8e07e6f81e5722f79574cec0476211f4a4ac58a3c78c69"
 
+// studentSigned: сборку без ключа выпуска ноутбуки по сети не примут, предлагать такое обновление незачем.
+var studentSigned = func() bool { _, err := openUpdate(studentBin); return err == nil }()
+
 // openUpdate проверяет подпись и возвращает версию программы.
 func openUpdate(b []byte) (string, error) {
 	key, err := hex.DecodeString(updKey)
